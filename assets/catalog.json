@@ -97,6 +97,13 @@
       "size": 77805154
     },
     {
+      "package": "tv.okko.androidtv",
+      "icon": "/media/apps/tv.okko.androidtv.png",
+      "name": "Okko",
+      "source": "store",
+      "storeUrl": "https://www.rustore.ru/catalog/app/tv.okko.androidtv"
+    },
+    {
       "package": "su.happ.proxyutility",
       "icon": "/media/apps/su.happ.proxyutility.png",
       "name": "Happ",

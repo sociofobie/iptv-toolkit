@@ -23,12 +23,17 @@ function cached(key, value) {
     if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, value);
   } catch { /* The current session also works without storage. */ }
 }
-const token = new URLSearchParams(location.hash.slice(1)).get("token") || cached("iptv-token") || "";
+const desktop=["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+const fragment=new URLSearchParams(location.hash.slice(1));
+const ticket=desktop?"":fragment.get("pair");
+let token=(desktop?fragment.get("token"):"")||cached("iptv-token")||"";
 if (token) cached("iptv-token", token);
+if(fragment.has("token")||fragment.has("pair"))history.replaceState(null,"",location.pathname+location.search);
+$("#phone-open").hidden=!desktop;
 const state = {
   step:0, reached:0, devices:[], device:null, catalog:null, launcher:"", launcherInfo:null, launcherError:"", apps:new Set(),
   options:{cleanup:true, animations:true, voice:true, phone:true}, operatorTools:false, scanError:"", catalogError:"",
-  scanned:false, scanning:false, connecting:false, mode:"edit", error:"", job:null, messages:[], result:null, pollError:""
+  scanned:false, scanning:false, connecting:false, mode:"edit", error:"", job:null, messages:[], result:null, pollError:"",setupPrompt:""
 };
 const steps = ["Подключение","Оптимизация","Лаунчер","Приложения"];
 const titles = ["Подключение приставки","Настройка системы","Домашний экран","Установка приложений"];
@@ -51,15 +56,29 @@ function isDV8235() {return state.device?.model==="DV8235";}
 function modelOptions() {return isDV8235()?[...options,operatorOption]:options;}
 const appDescriptions = {
   "com.alphainventor.filemanager":"Файлы и накопители", "ru.vk.store.tv":"Магазин приложений", "ru.kinopoisk.tv":"Фильмы и сериалы",
-  "su.happ.proxyutility":"Сетевой клиент", "free.zona":"Видеокаталог", "ru.geckolab.aniblast":"Аниме", "com.vk.tv":"Видео"
+  "su.happ.proxyutility":"Сетевой клиент", "free.zona":"Видеокаталог", "ru.geckolab.aniblast":"Аниме", "com.vk.tv":"Видео", "tv.okko.androidtv":"Фильмы и сериалы"
 };
 let scanId = 0, launcherRequest=0, jobTimer, galleryLauncher=null, galleryIndex=0;
-async function api(url, data) {
-  const headers = {"X-Toolkit-Token":token};
+let checkingJob=false, workspaceReady=false, phoneTimer, phoneBusy=false;
+async function api(url, data, asBlob=false) {
+  const pairing=url==="/api/phone/pair", requestToken=token;
+  const headers = pairing?{}:{"X-Toolkit-Token":requestToken};
   if (data !== undefined) headers["Content-Type"]="application/json";
-  const res = await fetch(url,{method:data === undefined?"GET":"POST",headers,body:data === undefined?undefined:JSON.stringify(data),cache:"no-store"});
+  let res;
+  try{res=await fetch(url,{method:data === undefined?"GET":"POST",headers,body:data === undefined?undefined:JSON.stringify(data),cache:"no-store"});}
+  catch{throw new Error(desktop?"Нет связи с приложением на компьютере.":"Не удалось связаться с ПК. Проверьте Wi-Fi и откройте новый адрес из окна «Открыть на телефоне».");}
+  if(asBlob&&res.ok)return res.blob();
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) {const error=new Error(res.status===403 || res.status===401 ? "Откройте iptv-toolkit.exe ещё раз для доступа к этой сессии." : json.error || `Ошибка запроса (${res.status}).`);error.status=res.status;throw error;}
+  if (!res.ok) {
+    let message=json.error || `Ошибка запроса (${res.status}).`;
+    if(!pairing && (res.status===403 || res.status===401)){
+      message=desktop?"Откройте iptv-toolkit.exe ещё раз для доступа к этой сессии.":"Доступ с телефона завершён. Откройте на ПК новый код подключения.";
+      if(!desktop && token && token===requestToken){
+        token="";cached("iptv-token",null);workspaceReady=false;clearTimeout(jobTimer);showPairing(message);
+      }
+    }
+    const error=new Error(message);error.status=res.status;throw error;
+  }
   return json;
 }
 function notice(text) { $("#announce").textContent=text; }
@@ -115,8 +134,9 @@ function selectTarget(item) {
 function canNext() { return state.step===0?Boolean(state.device):state.step>=2?Boolean(state.launcherInfo&&selectedLauncher()):true; }
 function topStatus() {
   const count=state.devices.filter(x=>x.state==="device" && x.compatible).length;
-  $(".device-status").classList.toggle("online",count>0);
-  $("#top-status").textContent=count>0?"ADB подключён":state.scanned?"ADB · ожидание":"ADB · поиск";
+  const running=state.mode==="running";
+  $(".device-status").classList.toggle("online",running||count>0);
+  $("#top-status").textContent=running?"Настройка · выполняется":count>0?"ADB подключён":state.scanned?"ADB · ожидание":"ADB · поиск";
 }
 function renderNav() {
   $("#step-list").innerHTML=steps.map((s,i)=>{
@@ -193,7 +213,14 @@ function launcherEffect() {
 function apps() {
   if (!state.catalog) return catalogFailure();
   return `<div class="panel-heading"><h2>Выберите приложения</h2><button class="text-action" type="button" data-action="toggle-apps">${state.apps.size===state.catalog.apps.length?"Снять выбор":"Выбрать все"}</button></div>
-    <div class="app-list">${state.catalog.apps.map(x=>`<label class="app-row"><input type="checkbox" name="app" value="${esc(x.package)}" ${state.apps.has(x.package)?"checked":""}><span class="box-check">${icon("check")}</span>${x.icon?.startsWith("/media/apps/")?`<img class="app-icon" src="${esc(x.icon)}" alt="" width="32" height="32">`:""}<span class="app-info"><strong>${esc(x.name)}</strong><small>${esc(appDescriptions[x.package]||"")}</small></span><span class="app-version">${esc(x.version)}</span></label>`).join("")}</div>`;
+    <div class="app-list">${state.catalog.apps.map(x=>{
+      const store=x.source==="store";
+      const description=store?"Через RuStore TV · если магазина нет, мастер установит его. В карточке на телевизоре нажмите «Установить».":appDescriptions[x.package]||"";
+      return `<label class="app-row"><input type="checkbox" name="app" value="${esc(x.package)}" ${state.apps.has(x.package)?"checked":""}><span class="box-check">${icon("check")}</span>${x.icon?.startsWith("/media/apps/")?`<img class="app-icon" src="${esc(x.icon)}" alt="" width="32" height="32">`:""}<span class="app-info"><strong>${esc(x.name)}${store?` <span class="store-source">Из магазина на ТВ</span>`:""}</strong><small>${esc(description)}</small></span>${store?"":`<span class="app-version">${esc(x.version)}</span>`}</label>`;
+    }).join("")}</div>`;
+}
+function defaultApps() {
+  return new Set((state.catalog?.apps||[]).filter(app=>app.source!=="store").map(app=>app.package));
 }
 function catalogFailure() {
   return `<div class="empty-state"><strong>Каталог недоступен</strong><p>${esc(state.catalogError || "Загружаем файлы комплекта…")}</p>${button("catalog","Загрузить каталог")}</div>`;
@@ -208,7 +235,8 @@ function logPanel() {
     <div class="lead-copy"><h1 id="page-title" tabindex="-1">${done?"Приставка готова":failed?"Настройка прервана":"Идёт настройка"}</h1>
     <p>${done?"Выбранные настройки применены. Домашний экран готов к работе.":failed?"Откройте журнал, чтобы увидеть, на каком действии остановился мастер.":"Оставьте приставку подключённой до конца установки."}</p></div></div>
     <div class="work final-work"><div class="panel-heading"><h2>${done?"Результат настройки":"Ход настройки"}</h2></div>
-    <div class="job-status">${icon(done?"check":failed?"info":"plug")}<strong>${esc(failed?state.error:done?"Настройка завершена":last||"Подготавливаем установку…")}</strong></div>
+    ${state.mode==="running" && state.setupPrompt?`<section class="setup-prompt" role="status"><h3>${/okko|окко/i.test(state.setupPrompt)?"Подтвердите установку на телевизоре":"Завершите настройку на телевизоре"}</h3><p>${esc(state.setupPrompt)}</p><p>Мастер продолжит автоматически.</p></section>`:""}
+    ${state.mode==="running"&&state.setupPrompt&&last===state.setupPrompt?"":`<div class="job-status">${icon(done?"check":failed?"info":"plug")}<strong>${esc(failed?state.error:done?"Настройка завершена":last||"Подготавливаем установку…")}</strong></div>`}
     ${state.pollError?`<p class="error-line" role="alert">${esc(state.pollError)}</p>`:""}
     ${done?summary():""}
     <details id="job-log" class="manual log"><summary>${icon("note")}Журнал операций<span class="expand">${icon("plus")}</span></summary><ol>${state.messages.map(m=>`<li>${esc(m)}</li>`).join("")}</ol></details>
@@ -224,6 +252,67 @@ function render(focus=false) {
   topStatus();
 }
 function goto(step) { state.error="";state.step=step;state.reached=Math.max(step,state.reached);render(true);if(step===0)scan(); }
+function phoneBusyState(busy) {
+  phoneBusy=busy;
+  for(const id of ["#phone-refresh","#phone-stop","#phone-address"])$(id).disabled=busy;
+}
+function clearPhoneCode() {
+  clearTimeout(phoneTimer);$("#phone-details").hidden=true;$("#phone-qr").replaceChildren();
+  $("#phone-code").textContent="";$("#phone-url").textContent="";$("#phone-expiry").textContent="";
+}
+async function startPhone(address) {
+  if(!desktop || phoneBusy)return;
+  clearPhoneCode();phoneBusyState(true);
+  $("#phone-status").textContent="Открываем доступ в локальной сети…";
+  try{
+    const data=await api("/api/phone/start",address?{address}:{});
+    const url=new URL(data.url);
+    if(url.protocol!=="http:" || !/^\d{8}$/.test(data.code) || !data.qr?.startsWith("data:image/png;base64,") || !(data.expiresIn>0))throw new Error("Не удалось получить код для подключения.");
+    const addresses=Array.isArray(data.addresses)?data.addresses:[];
+    $("#phone-network").hidden=addresses.length<2;
+    $("#phone-address").replaceChildren(...addresses.map(value=>new Option(value,value,false,value===(data.address||url.hostname))));
+    const qr=new Image();qr.alt="QR-код для подключения к мастеру";qr.src=data.qr;
+    $("#phone-qr").replaceChildren(qr);$("#phone-url").textContent=url.origin+"/";
+    $("#phone-code").textContent=String(data.code).replace(/(\d{4})(\d{4})/,"$1 $2");
+    const expires=new Date(Date.now()+data.expiresIn*1000);
+    $("#phone-expiry").textContent="Действует до "+expires.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});
+    $("#phone-details").hidden=false;$("#phone-status").textContent="";
+    $("#phone-refresh span:last-child").textContent="Обновить код";
+    phoneTimer=setTimeout(()=>{clearPhoneCode();$("#phone-status").textContent="Срок действия кода истёк. Обновите код для нового подключения.";},data.expiresIn*1000);
+  }catch(e){
+    $("#phone-status").textContent=e.message+" Проверьте подключение ПК к локальной сети и повторите попытку.";
+    $("#phone-refresh span:last-child").textContent="Повторить";
+  }finally{phoneBusyState(false);}
+}
+async function stopPhone() {
+  if(!desktop || phoneBusy)return;
+  phoneBusyState(true);
+  try{
+    await api("/api/phone/stop",{});clearPhoneCode();$("#phone-network").hidden=true;
+    $("#phone-status").textContent="Доступ с телефона отключён.";
+    $("#phone-refresh span:last-child").textContent="Включить доступ";
+    phoneBusyState(false);$("#phone-stop").disabled=true;
+  }catch(e){$("#phone-status").textContent=e.message;phoneBusyState(false);}
+}
+function showPairing(message="") {
+  for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
+  $("#main").hidden=true;$("#pairing").hidden=false;
+  $("#guide-open").hidden=true;$(".device-status").hidden=true;
+  $("#pair-status").textContent=message;
+}
+async function pairPhone(payload) {
+  const field=$("#pair-code"), submit=$("#pair-form button");
+  if(desktop || submit.disabled)return;
+  field.disabled=submit.disabled=true;
+  $("#pair-status").textContent="Подключаемся к компьютеру…";
+  try{
+    const data=await api("/api/phone/pair",payload);
+    if(typeof data.token!=="string"||!data.token)throw new Error("Компьютер не подтвердил подключение.");
+    token=data.token;cached("iptv-token",token);
+    field.value="";await openWorkspace();
+  }catch(e){showPairing(e.message+" Получите актуальный код на компьютере.");}
+  finally{field.disabled=submit.disabled=false;if(!$("#pairing").hidden)field.focus();}
+}
 function updateDiscovery() {
   topStatus();
   const list=$("#devices-list"); if(!list) return;
@@ -263,8 +352,8 @@ async function loadCatalog() {
   try {
     const data=await api("/api/catalog");
     if(!Array.isArray(data.launchers)||!data.launchers.length||!Array.isArray(data.apps))throw new Error("Проверьте файлы каталога в папке комплекта.");
-    if(!state.catalog && !state.job)state.apps=new Set(data.apps.map(x=>x.package));
-    state.catalog=data;state.catalogError="";preselectHome();
+    const firstLoad=!state.catalog && !state.job;
+    state.catalog=data;state.catalogError="";if(firstLoad)state.apps=defaultApps();preselectHome();
   } catch(e){state.catalogError=e.message;}
   if(state.step>0||state.mode!=="edit")render();
 }
@@ -275,7 +364,7 @@ async function apply() {
   if(state.mode!=="edit")return;
   if(!state.device){state.reached=0;goto(0);state.error="Выберите приставку для настройки.";render(true);return;}
   if(!selectedLauncher()||!state.catalog||!state.launcherInfo){goto(2);return;}
-  state.mode="submitting";state.error="";state.messages=[];state.result=null;state.pollError="";render(true);
+  state.mode="submitting";state.error="";state.messages=[];state.result=null;state.pollError="";state.setupPrompt="";render(true);
   try{
     const reviewed=state.launcherInfo;
     const actual=await readLauncherInfo(state.device);
@@ -296,8 +385,9 @@ async function pollJob() {
   try{
     const data=await api("/api/jobs/"+encodeURIComponent(state.job));
     const messages=Array.isArray(data.messages)?data.messages:[];
-    const changed=Boolean(state.pollError)||JSON.stringify(messages)!==JSON.stringify(state.messages);
-    state.messages=messages;state.pollError="";
+    const prompt=typeof data.setupPrompt==="string"?data.setupPrompt:"";
+    const changed=Boolean(state.pollError)||prompt!==state.setupPrompt||JSON.stringify(messages)!==JSON.stringify(state.messages);
+    state.messages=messages;state.pollError="";state.setupPrompt=prompt;
     if(data.status==="done"||data.status==="error"){
       state.mode=data.status;state.result=data.result;state.error=data.error||"Не удалось завершить настройку.";cached("iptv-job",null);
       render(true);notice(data.status==="done"?"Настройка завершена":state.error);return;
@@ -336,6 +426,33 @@ $("#gallery").addEventListener("keydown",event=>{
   if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();showPhoto(event.key==="ArrowLeft"?-1:1);}
 });
 $("#guide-open").addEventListener("click",showGuide);
+$("#download-oem").addEventListener("click",async event=>{
+  if(desktop)return;
+  event.preventDefault();
+  const link=event.currentTarget,status=$("#download-status");
+  if(link.getAttribute("aria-busy")==="true")return;
+  link.setAttribute("aria-busy","true");status.textContent="Загружаем APK…";
+  try{
+    const blob=await api("/files/OEMClient.apk",undefined,true);
+    const file=document.createElement("a");file.href=URL.createObjectURL(blob);file.download="OEMClient.apk";
+    document.body.append(file);file.click();file.remove();
+    setTimeout(()=>URL.revokeObjectURL(file.href),60000);status.textContent="Файл передан браузеру для сохранения.";
+  }catch(e){status.textContent=e.message;}
+  finally{link.removeAttribute("aria-busy");}
+});
+$("#phone-open").addEventListener("click",()=>{
+  if(!desktop)return;
+  $("#phone-dialog").showModal();startPhone();
+});
+$("#phone-refresh").addEventListener("click",()=>startPhone($("#phone-network").hidden?undefined:$("#phone-address").value));
+$("#phone-address").addEventListener("change",()=>startPhone($("#phone-address").value));
+$("#phone-stop").addEventListener("click",stopPhone);
+$("#pair-form").addEventListener("submit",event=>{
+  event.preventDefault();
+  const field=$("#pair-code"), code=field.value.replace(/[\s-]/g,"");
+  if(!/^\d{8}$/.test(code)){$("#pair-status").textContent="Введите восемь цифр из приложения на компьютере.";field.focus();return;}
+  pairPhone({code});
+});
 $("#guide").addEventListener("click",e=>{if(e.target===$("#guide")){const rect=$("#guide").getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)$("#guide").close();}});
 document.addEventListener("click",e=>{
   const el=e.target.closest("button");if(!el||el.disabled)return;
@@ -351,6 +468,7 @@ document.addEventListener("click",e=>{
     case "guide":showGuide();break;
     case "guide-done":$("#guide").close();scan();break;
     case "close-guide":$("#guide").close();break;
+    case "close-phone":$("#phone-dialog").close();break;
     case "close-gallery":$("#gallery").close();break;
     case "gallery-prev":showPhoto(-1);break;
     case "gallery-next":showPhoto(1);break;
@@ -362,7 +480,7 @@ document.addEventListener("click",e=>{
     case "toggle-apps":state.apps=state.apps.size===state.catalog.apps.length?new Set():new Set(state.catalog.apps.map(x=>x.package));render();$('[data-action="toggle-apps"]').focus({preventScroll:true});break;
     case "apply":apply();break;
     case "edit":state.mode="edit";state.job=null;state.reached=0;state.launcher="";goto(0);loadLauncherInfo();break;
-    case "restart":state.mode="edit";selectTarget(null);state.job=null;state.reached=0;state.apps=new Set(state.catalog?.apps.map(x=>x.package)||[]);goto(0);break;
+    case "restart":state.mode="edit";selectTarget(null);state.job=null;state.reached=0;state.apps=defaultApps();goto(0);break;
   }
 });
 document.addEventListener("change",e=>{
@@ -380,9 +498,37 @@ document.addEventListener("change",e=>{
   }
 });
 document.addEventListener("submit",e=>{if(e.target.id==="ip-form"){e.preventDefault();connect($("#ip-address").value);}});
-try{
-  const job=JSON.parse(cached("iptv-job")||"null");
-  if(job && job.id && job.device)Object.assign(state,{job:job.id,device:job.device,launcher:job.launcher,apps:new Set(job.apps),options:job.options,operatorTools:job.device.model==="DV8235"&&job.operatorTools===true,step:3,reached:3,mode:"running"});
-}catch{cached("iptv-job",null);}
-render();loadCatalog();if(state.mode==="running")pollJob();else scan();
-setInterval(()=>{if(!document.hidden)scan();},4500);
+function restoreJob(job) {
+  if(!job?.id || !job.device?.id || !job.options || !Array.isArray(job.apps))return false;
+  cached("iptv-job",JSON.stringify(job));
+  Object.assign(state,{job:job.id,device:job.device,launcher:job.launcher,apps:new Set(job.apps),options:job.options,operatorTools:job.device.model==="DV8235"&&job.operatorTools===true,step:3,reached:3,mode:"running",setupPrompt:"",messages:[],pollError:"",result:null});
+  render();pollJob();return true;
+}
+async function findActiveJob() {
+  if(checkingJob || !token)return false;
+  checkingJob=true;
+  try{
+    const active=await api("/api/active-job");
+    if(!token || !active.id || !active.plan || state.mode==="submitting" || (state.mode==="running" && state.job===active.id))return false;
+    const {device,model,serial,launcher,apps,cleanup,animations,voice,phone,operatorTools}=active.plan;
+    return restoreJob({id:active.id,device:{id:device,model,serial,compatible:true,state:"device"},launcher,apps,options:{cleanup,animations,voice,phone},operatorTools});
+  }catch{return false;}
+  finally{checkingJob=false;}
+}
+async function openWorkspace() {
+  $("#pairing").hidden=true;$("#main").hidden=false;$("#guide-open").hidden=false;$(".device-status").hidden=false;
+  render();
+  if(!await findActiveJob() && (desktop||token)){
+    let restored=false;
+    try {restored=restoreJob(JSON.parse(cached("iptv-job")||"null"));}catch{cached("iptv-job",null);}
+    if(!restored)scan();
+  }
+  if(desktop||token){workspaceReady=true;loadCatalog();}
+}
+if(!desktop && (ticket || !token)){
+  showPairing();
+  if(ticket)pairPhone({ticket});
+}else openWorkspace();
+setInterval(()=>{
+  if(!document.hidden && workspaceReady && state.mode==="edit"){findActiveJob();scan();}
+},4500);

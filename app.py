@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from device import PKG, PROJECTIVY, Toolkit
+from phone import PhoneAccess
 
 
 class ActiveRun:
@@ -47,7 +48,9 @@ class ActiveRun:
             if self.job.get("status") == "running":
                 raise ValueError("Дождитесь завершения текущей настройки.")
             job_id = secrets.token_hex(12)
-            self.job = dict(id=job_id, status="running", messages=[], result=None, error=None)
+            self.job = dict(id=job_id, status="running", messages=[], setupPrompt=None, result=None, error=None)
+            self.plan = {key: plan[key] for key in ("device", "serial", "model", "launcher", "apps",
+                         "cleanup", "voice", "phone", "animations", "operatorTools") if key in plan}
         threading.Thread(target=self._apply, args=(plan,), daemon=False).start()
         return job_id
 
@@ -56,14 +59,22 @@ class ActiveRun:
             with self.lock:
                 self.job["messages"].append(str(message))
 
+        def on_setup(message):
+            with self.lock:
+                self.job["setupPrompt"] = message
+
         try:
-            result = self.toolkit.apply(plan, emit)
+            result = self.toolkit.apply(plan, emit, on_setup=on_setup)
         except Exception as exc:
             with self.lock:
-                self.job.update(status="error", error=str(exc))
+                self.job.update(status="error", setupPrompt=None, error=str(exc))
         else:
             with self.lock:
-                self.job.update(status="done", result=result)
+                self.job.update(status="done", setupPrompt=None, result=result)
+
+    def active(self):
+        with self.lock:
+            return {"id": self.job["id"], "plan": self.plan} if self.job.get("status") == "running" else {}
 
     def snapshot(self):
         with self.lock:
@@ -76,12 +87,20 @@ class LocalApp(ThreadingHTTPServer):
         self.catalog = json.loads((root / "assets/catalog.json").read_text(encoding="utf-8-sig"))
         self.runs = ActiveRun(toolkit, self.catalog)
         self.token = secrets.token_urlsafe(32)
+        self.app = self
+        self.phone = PhoneAccess(self, Handler)
         super().__init__(("127.0.0.1", 0), Handler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
 
+    def server_close(self):
+        self.phone.stop()
+        super().server_close()
+
 
 class Handler(BaseHTTPRequestHandler):
-    server: LocalApp
+    @property
+    def desktop(self):
+        return self.server.app
 
     def log_message(self, *args):
         pass
@@ -102,45 +121,56 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def _allowed(self, api):
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin", self.server.origin)
         if host != self.server.origin.removeprefix("http://") or origin != self.server.origin:
-            self._json({"error": "Доступ возможен только из окна программы."}, 403)
+            self._json({"error": "Откройте мастер по адресу, который показан на ПК."}, 403)
             return False
         token = self.headers.get("X-Toolkit-Token", "")
-        if api and not hmac.compare_digest(token.encode(), self.server.token.encode()):
-            self._json({"error": "Откройте программу заново."}, 403)
-            return False
+        if api:
+            if self.server is self.desktop:
+                authorized = hmac.compare_digest(token.encode(), self.desktop.token.encode())
+            else:
+                authorized = self.desktop.phone.authorized(self.server, token)
+            if not authorized:
+                self._json({"error": "Подключитесь к мастеру заново."}, 403)
+                return False
         return True
 
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
-        if not self._allowed(path.startswith("/api/")):
+        needs_session = path.startswith("/api/") or (path == "/files/OEMClient.apk" and self.server is not self.desktop)
+        if not self._allowed(needs_session):
             return
         if path == "/api/catalog":
-            return self._json(self.server.catalog)
+            return self._json(self.desktop.catalog)
         if path == "/api/devices":
             try:
-                return self._json({"devices": self.server.toolkit.devices()})
+                return self._json({"devices": self.desktop.toolkit.devices()})
             except Exception as exc:
                 return self._json({"error": str(exc)}, 503)
+        if path == "/api/active-job":
+            return self._json(self.desktop.runs.active())
         if path.startswith("/api/jobs/"):
-            job = self.server.runs.snapshot()
+            job = self.desktop.runs.snapshot()
             if job.get("id") != path.removeprefix("/api/jobs/"):
                 return self._json({"error": "Сеанс настройки не найден."}, 404)
             return self._json(job)
         oem = path == "/files/OEMClient.apk"
         if oem:
-            file = self.server.root / "assets/OEMClient.apk"
+            file = self.desktop.root / "assets/OEMClient.apk"
         else:
             parts = (path.removeprefix("/") or "index.html").split("/")
             if any(not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", part) for part in parts):
                 return self._json({"error": "Файл не найден."}, 404)
-            file = self.server.web.joinpath(*parts).resolve()
-            if not file.is_relative_to(self.server.web):
+            file = self.desktop.web.joinpath(*parts).resolve()
+            if not file.is_relative_to(self.desktop.web):
                 return self._json({"error": "Файл не найден."}, 404)
         if not file.is_file():
             return self._json({"error": "Файл не найден."}, 404)
@@ -160,9 +190,12 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
-        if not self._allowed(True):
-            return
         path = urlsplit(self.path).path
+        if not self._allowed(path != "/api/phone/pair"):
+            return
+        if ((path == "/api/phone/pair" and self.server is self.desktop)
+                or (path in ("/api/phone/start", "/api/phone/stop") and self.server is not self.desktop)):
+            return self._json({"error": "Проверьте, где открыт мастер подключения."}, 403)
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 16384 or self.headers.get_content_type() != "application/json":
@@ -170,15 +203,22 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Некорректный запрос.")
+            if path == "/api/phone/start":
+                return self._json(self.desktop.phone.start(data.get("address")))
+            if path == "/api/phone/stop":
+                self.desktop.phone.stop()
+                return self._json({"stopped": True})
+            if path == "/api/phone/pair":
+                return self._json({"token": self.desktop.phone.pair(self.server, data)})
             if path == "/api/connect":
                 address = data.get("address")
                 if not isinstance(address, str) or len(address) > 255:
                     raise ValueError("Укажите локальный адрес приставки.")
-                return self._json({"message": self.server.toolkit.connect(address)})
+                return self._json({"message": self.desktop.toolkit.connect(address)})
             if path == "/api/launcher-state":
-                return self._json(self.server.toolkit.launcher_state(data.get("device"), data.get("serial")))
+                return self._json(self.desktop.toolkit.launcher_state(data.get("device"), data.get("serial")))
             if path == "/api/apply":
-                return self._json({"id": self.server.runs.start(data)}, 202)
+                return self._json({"id": self.desktop.runs.start(data)}, 202)
             self._json({"error": "Команда не найдена."}, 404)
         except (ValueError, RuntimeError, OSError) as exc:
             self._json({"error": str(exc)}, 400)

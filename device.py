@@ -13,6 +13,8 @@ from pathlib import Path
 
 KION = "ru.mts.mtstv"
 PROJECTIVY = "com.spocky.projengmenu"
+OKKO = "tv.okko.androidtv"
+RUSTORE = "ru.vk.store.tv"
 OEM_TOOLS = ("com.dcw.oemserviceclient", "ru.smart_itech.oem")
 SETUP_EXTRAS = (
     "com.google.android.tv.setup.customizationsample", "com.ref.hookendchecker",
@@ -35,10 +37,35 @@ SCALES = ("window_animation_scale", "transition_animation_scale", "animator_dura
 HOME_INTENT = ("-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
 PKG = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*"
 COMPONENT = re.compile(rf"({PKG})/([A-Za-z_.][A-Za-z0-9_.$]*)", re.ASCII)
+SETUP_TIMEOUT = 300
+PERMISSION_UI = {"com.android.permissioncontroller", "com.google.android.permissioncontroller",
+                 "com.android.packageinstaller", "com.google.android.packageinstaller"}
 
 
 class DeviceError(RuntimeError):
     pass
+
+
+class HomeIntercepted(DeviceError):
+    pass
+
+
+def full_component(value):
+    pkg, _, activity = value.partition("/")
+    if activity.startswith("."):
+        activity = pkg + activity
+    return f"{pkg}/{activity}"
+
+
+def resumed_component(shell):
+    dump = shell("dumpsys", "activity", "activities")
+    for label in ("topResumedActivity", "mResumedActivity"):
+        match = re.search(rf"\b{label}\s*[:=][^\n]*?\bu(\d+)\s+({COMPONENT.pattern})(?=[\s}}])", dump)
+        if match:
+            if match[1] != "0":
+                raise DeviceError("Активный профиль Android изменился. Вернитесь в профиль владельца.")
+            return full_component(match[2])
+    return ""
 
 
 def resolved_home(shell, package=None):
@@ -53,6 +80,60 @@ def packages(shell, *flags):
     if not flags and "android" not in result:
         raise DeviceError("Android не подтвердил список установленных приложений.")
     return result
+
+
+def install_okko_from_store(shell, prepare_store, emit, on_setup):
+    def listed(package, *flags):
+        output = shell("pm", "list", "packages", *flags, "--user", "0", package)
+        return f"package:{package}" in output.splitlines()
+
+    def resolve(package, *intent):
+        output = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0", *intent, "-p", package)
+        return any(COMPONENT.fullmatch(line) and line.startswith(package + "/") for line in output.splitlines())
+
+    def okko_ready():
+        return listed(OKKO, "-e") and resolve(OKKO, "-a", "android.intent.action.MAIN",
+                                              "-c", "android.intent.category.LEANBACK_LAUNCHER")
+
+    if listed(OKKO):
+        if not listed(OKKO, "-e"):
+            emit("Включаем установленный Okko")
+            shell("pm", "enable", "--user", "0", OKKO)
+        if not okko_ready():
+            raise DeviceError("Okko уже установлен, но Android не подтвердил доступный экран приложения для ТВ.")
+        emit("Okko уже установлен и доступен на телевизоре")
+        return
+
+    prepare_store()
+    view = ("-a", "android.intent.action.VIEW", "-d", f"market://details?id={OKKO}")
+    if not listed(RUSTORE, "-e") or not resolve(RUSTORE, *view):
+        raise DeviceError("RuStore TV недоступен или не открывает карточки приложений. Обновите магазин на приставке и повторите установку Okko.")
+    try:
+        opened = shell("am", "start", "-W", "--user", "0", *view, "-p", RUSTORE, timeout=45)
+    except DeviceError as exc:
+        raise DeviceError(f"Не удалось открыть карточку Okko в RuStore TV. {exc}") from exc
+    if "Status: ok" not in opened.splitlines():
+        raise DeviceError("Не удалось открыть карточку Okko в RuStore TV. Откройте магазин на приставке и проверьте его первый запуск.")
+
+    message = ("На телевизоре откройте карточку Okko в RuStore TV и нажмите «Установить». "
+               "Если Android запросит разрешение на установку для RuStore TV, подтвердите его. Мастер продолжит автоматически.")
+    emit(message)
+    if on_setup:
+        on_setup(message)
+    deadline = time.monotonic() + SETUP_TIMEOUT
+    try:
+        while time.monotonic() < deadline:
+            if shell("am", "get-current-user") != "0":
+                raise DeviceError("Вернитесь в профиль владельца приставки и повторите установку Okko.")
+            if okko_ready():
+                emit("Установка Okko подтверждена. Приложение доступно на телевизоре")
+                return
+            time.sleep(2)
+        raise DeviceError("За пять минут Android не подтвердил установку и доступность Okko на ТВ. "
+                          "Проверьте интернет на приставке, завершите установку в RuStore TV и повторите запуск мастера.")
+    finally:
+        if on_setup:
+            on_setup(None)
 
 
 def current_home(shell):
@@ -226,15 +307,15 @@ class Toolkit:
             raise DeviceError(f"Контрольная сумма {item['name']} не совпала. Распакуйте исходный комплект.")
         return str(path)
 
-    def apply(self, plan: dict, emit):
+    def apply(self, plan: dict, emit, on_setup=None):
         if not self.lock.acquire(blocking=False):
             raise DeviceError("Настройка уже выполняется.")
         try:
-            return self._apply(plan, emit)
+            return self._apply(plan, emit, on_setup)
         finally:
             self.lock.release()
 
-    def _apply(self, plan, emit):
+    def _apply(self, plan, emit, on_setup):
         if not isinstance(plan, dict) or any(type(plan.get(k)) is not bool for k in ("cleanup", "voice", "phone", "animations")):
             raise DeviceError("Проверьте выбранные настройки.")
         if any(not isinstance(plan.get(k), str) or not plan[k] for k in ("device", "serial", "launcher")):
@@ -249,7 +330,9 @@ class Toolkit:
         if plan["launcher"] not in launchers or any(p not in apps for p in picks):
             raise DeviceError("Выбранного приложения нет в комплекте.")
         launcher = launchers[plan["launcher"]]
-        selected = [apps[p] for p in picks]
+        store_okko = OKKO in picks and apps[OKKO].get("source") == "store"
+        bundled = [p for p in picks if not (store_okko and p == OKKO)]
+        selected = [apps[p] for p in bundled]
         if launcher["package"] != PROJECTIVY:
             selected.insert(0, launcher)
         if selected:
@@ -271,6 +354,8 @@ class Toolkit:
         if "android" not in versions:
             raise DeviceError("Диспетчер пакетов Android ещё не готов.")
         disabled = set(shell("pm", "list", "packages", "-d", "--user", "0").splitlines())
+        if store_okko and OKKO not in versions and RUSTORE not in versions and RUSTORE not in paths:
+            paths[RUSTORE] = self._apk(apps[RUSTORE])
 
         def numeric_version(value):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value):
@@ -331,20 +416,6 @@ class Toolkit:
             if "Success" not in result.splitlines():
                 raise DeviceError("Android отклонил назначение домашнего экрана.")
 
-        def foreground(pkg, stable=False):
-            consecutive = 0
-            for attempt in range(10):
-                out = shell("dumpsys", "activity", "activities")
-                if re.search(rf"(?:mResumedActivity|topResumedActivity):[^\n]*\bu0\s+{re.escape(pkg)}/", out):
-                    consecutive += 1
-                    if consecutive >= (5 if stable else 1):
-                        return True
-                else:
-                    consecutive = 0
-                if attempt < 9:
-                    time.sleep(0.25)
-            return False
-
         pkg = launcher["package"]
         previous_role, previous, removable = current_home(shell)
         if "previousLauncher" in plan and (plan["previousLauncher"] != previous
@@ -361,23 +432,82 @@ class Toolkit:
         component = resolved_home(shell, pkg)
         if not component.startswith(pkg + "/"):
             raise DeviceError(f"{launcher['name']} не объявляет доступный домашний экран для этого профиля.")
+        homes = {full_component(component)}
+        info = shell("cmd", "package", "resolve-activity", "--user", "0", *HOME_INTENT, "-p", pkg)
+        target = re.search(r"\btargetActivity=([A-Za-z_.][A-Za-z0-9_.$]*)(?=\s|$)", info)
+        if target and target[1] != "null":
+            homes.add(full_component(pkg + "/" + target[1]))
+        preserve_role = False
+
+        def verify_owner():
+            if shell("am", "get-current-user") != "0":
+                raise DeviceError("Активный профиль Android изменился. Вернитесь в профиль владельца.")
+
+        def wait_for_home(assigned=False):
+            nonlocal preserve_role
+            consecutive = unrelated = 0
+            waiting = False
+            deadline = time.monotonic() + SETUP_TIMEOUT
+            try:
+                while time.monotonic() < deadline:
+                    front = resumed_component(shell)
+                    if front in homes:
+                        unrelated = 0
+                        consecutive += 1
+                        if consecutive >= 5:
+                            verify_owner()
+                            if waiting:
+                                holder = current_home(shell)[0]
+                                if (assigned or holder != previous_role) and not holder.startswith(pkg + "/"):
+                                    preserve_role = True
+                                    raise DeviceError("Пока шла настройка, домашний экран был изменён на ТВ. Проверьте выбор.")
+                                emit(f"Главный экран {launcher['name']} открыт. Продолжаем настройку")
+                            return True
+                    else:
+                        consecutive = 0
+                        app, _, activity = front.partition("/")
+                        permission = app in PERMISSION_UI and "permission" in activity.lower()
+                        if waiting and app in {"com.android.settings", "com.android.tv.settings"}:
+                            permission = any(page in activity.lower() for page in
+                                             ("permission", "accessibility", "manageexternalstorage", "notificationaccess"))
+                        if app == pkg or permission:
+                            unrelated = 0
+                            if not waiting:
+                                message = (f"Завершите настройку {launcher['name']} на телевизоре и откройте его "
+                                           "главный экран. Мастер продолжит автоматически.")
+                                waiting = True
+                                emit(message)
+                                if on_setup:
+                                    on_setup(message)
+                        else:
+                            unrelated += 1
+                            if unrelated >= 10:
+                                return False
+                    time.sleep(1 if waiting and not consecutive and not unrelated else 0.25)
+                raise DeviceError(f"За пять минут главный экран {launcher['name']} не открылся. "
+                                  "Завершите настройку на телевизоре и повторите запуск мастера.")
+            finally:
+                if waiting and on_setup:
+                    on_setup(None)
+
         emit(f"Проверяем домашний экран {launcher['name']}")
         launch = shell("am", "start", "-W", "--user", "0", *HOME_INTENT, "-n", component, timeout=45)
-        if "Status: ok" not in launch.splitlines() or not foreground(pkg):
+        if "Status: ok" not in launch.splitlines() or not wait_for_home():
             raise DeviceError(f"Откройте {launcher['name']} на приставке, завершите его первый запуск и повторите настройку.")
         kion_restore = None
         old_restore = None
 
         def check_home():
+            verify_owner()
             shell("input", "keyevent", "KEYCODE_HOME")
-            if not resolved_home(shell).startswith(pkg + "/") or not foreground(pkg, stable=True):
-                if pkg != PROJECTIVY and PROJECTIVY in versions and foreground(PROJECTIVY):
+            if not wait_for_home(assigned=True) or not resolved_home(shell).startswith(pkg + "/"):
+                if pkg != PROJECTIVY and PROJECTIVY in versions and resumed_component(shell).startswith(PROJECTIVY + "/"):
                     services = shell("settings", "--user", "0", "get", "secure", "enabled_accessibility_services")
                     if any(service.startswith(PROJECTIVY + "/") for service in services.split(":")):
-                        raise DeviceError("После нажатия «Домой» открылся Projectivy Launcher. "
+                        raise HomeIntercepted("После нажатия «Домой» открылся Projectivy Launcher. "
                                           "Чтобы переключиться на другой лаунчер, отключите службу Projectivy "
                                           "в специальных возможностях приставки и повторите настройку.")
-                raise DeviceError("Кнопка «Домой» не открывает выбранный лаунчер. Завершите его первый запуск на телевизоре. "
+                raise HomeIntercepted("Кнопка «Домой» не открывает выбранный лаунчер. Завершите его первый запуск на телевизоре. "
                                   "Если другой лаунчер перехватывает кнопку, отключите его службу в специальных возможностях.")
 
         def restore_home():
@@ -400,33 +530,42 @@ class Toolkit:
                 except DeviceError as rollback_error:
                     errors.append(str(rollback_error))
             try:
-                if previous_role and previous_role.split("/")[0] not in ("android", "com.android.tv.settings"):
-                    set_home(previous_role)
-                else:
-                    shell("cmd", "role", "remove-role-holder", "--user", "0", "android.app.role.HOME", pkg)
-                shell("input", "keyevent", "KEYCODE_HOME")
+                if not preserve_role:
+                    if previous_role and previous_role.split("/")[0] not in ("android", "com.android.tv.settings"):
+                        set_home(previous_role)
+                    else:
+                        shell("cmd", "role", "remove-role-holder", "--user", "0", "android.app.role.HOME", pkg)
+                    if shell("am", "get-current-user") == "0":
+                        shell("input", "keyevent", "KEYCODE_HOME")
             except DeviceError as rollback_error:
                 errors.append(str(rollback_error))
             if errors:
                 raise DeviceError(f"Проверьте подключение и выбор домашнего экрана на ТВ. Восстановление HOME: {' / '.join(errors)}")
-            emit("Восстановлены прежние настройки домашнего экрана")
+            emit("Сохранён домашний экран, выбранный на телевизоре" if preserve_role
+                 else "Восстановлены прежние настройки домашнего экрана")
+
+        def retire_kion():
+            nonlocal kion_restore
+            if KION in versions and f"package:{KION}" not in disabled:
+                emit("Отключаем KION после проверки нового домашнего экрана")
+                state_text = shell("dumpsys", "package", KION)
+                original = re.search(r"User 0:[^\n]*\benabled=(\d+)", state_text)
+                if not original or original[1] not in ("0", "1"):
+                    raise DeviceError("Не удалось сохранить исходное состояние KION.")
+                kion_restore = "enable" if original[1] == "1" else "default-state"
+            disable(KION)
 
         try:
             set_home(component)
-            resolved = resolved_home(shell)
-            if plan["cleanup"] or resolved.startswith(KION + "/"):
-                if KION in versions and f"package:{KION}" not in disabled:
-                    emit("Отключаем KION после проверки нового домашнего экрана")
-                    state_text = shell("dumpsys", "package", KION)
-                    original = re.search(r"User 0:[^\n]*\benabled=(\d+)", state_text)
-                    if not original or original[1] not in ("0", "1"):
-                        raise DeviceError("Не удалось сохранить исходное состояние KION.")
-                    kion_restore = "enable" if original[1] == "1" else "default-state"
-                disable(KION)
+            kion_has_priority = resolved_home(shell).startswith(KION + "/")
+            if kion_has_priority:
+                retire_kion()
             try:
                 check_home()
-            except DeviceError:
-                if not remove_previous or not (resolved_home(shell).startswith(previous + "/") or foreground(previous)):
+            except HomeIntercepted:
+                verify_owner()
+                if not remove_previous or not (resolved_home(shell).startswith(previous + "/")
+                                               or resumed_component(shell).startswith(previous + "/")):
                     raise
                 emit(f"{old_name} перехватывает «Домой». Временно отключаем его и проверяем снова")
                 state_text = shell("dumpsys", "package", previous)
@@ -437,6 +576,10 @@ class Toolkit:
                 shell("pm", "disable-user", "--user", "0", previous)
                 set_home(component)
                 check_home()
+            if plan["cleanup"] and not kion_has_priority:
+                retire_kion()
+                if kion_restore:
+                    check_home()
             targets = list(profile) if plan["cleanup"] else []
             if operator_tools:
                 emit("Отключаем OEMClient и операторский ТВ-вход МТС")
@@ -455,8 +598,24 @@ class Toolkit:
                     shell("settings", "put", "global", key, "0.25")
                     if shell("settings", "get", "global", key) != "0.25":
                         raise DeviceError(f"Не удалось проверить настройку {key}.")
-            for package in picks:
+            for package in bundled:
                 install(apps[package])
+            if store_okko:
+                verify_owner()
+
+                def prepare_store():
+                    if RUSTORE in bundled:
+                        return
+                    if RUSTORE not in versions:
+                        emit("Для установки Okko добавляем RuStore TV из комплекта")
+                        if RUSTORE not in paths:
+                            paths[RUSTORE] = self._apk(apps[RUSTORE])
+                        install(apps[RUSTORE])
+                    elif f"package:{RUSTORE}" in disabled:
+                        emit("Включаем RuStore TV для установки Okko")
+                        shell("pm", "enable", "--user", "0", RUSTORE)
+
+                install_okko_from_store(shell, prepare_store, emit, on_setup)
 
             expected = {p for p in targets if p in versions}
             if kion_restore or (plan["cleanup"] and KION in versions):

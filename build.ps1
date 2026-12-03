@@ -7,6 +7,7 @@ Push-Location $PSScriptRoot
 try {
     $catalog = Get-Content -Raw -Encoding UTF8 'assets/catalog.json' | ConvertFrom-Json
     foreach ($item in (@($catalog.launchers) + @($catalog.apps) + @($catalog.oemClient))) {
+        if ($item.source -eq 'store' -and $item.package -eq 'tv.okko.androidtv') { continue }
         $path = Join-Path 'assets' $item.file
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $item.sha256) {
             throw "APK checksum mismatch: $path"
@@ -34,7 +35,7 @@ import sys
 
 destination = Path(sys.argv[1])
 packages = ('pywebview', 'pythonnet', 'clr-loader', 'bottle', 'proxy-tools',
-            'typing-extensions', 'cffi', 'pycparser')
+            'typing-extensions', 'cffi', 'pycparser', 'segno')
 for name in packages:
     package = distribution(name)
     for file in package.files or ():
