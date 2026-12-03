@@ -1,0 +1,142 @@
+{
+  "launchers": [
+    {
+      "package": "com.simpletvlauncher",
+      "name": "Simple TV Launcher",
+      "version": "1.8.2",
+      "versionCode": 17,
+      "file": "apks/com.simpletvlauncher.apk",
+      "sha256": "7ba3700de743491f9d9870a2c8e969524f1d7f283ca9e27ec3fe2a2cc9986a65",
+      "size": 191739,
+      "homeActivity": "com.simpletvlauncher/com.simpletvlauncher.MainActivity",
+      "screenshots": [
+        "/media/launchers/simple-1.png",
+        "/media/launchers/simple-2.png",
+        "/media/launchers/simple-3.png",
+        "/media/launchers/simple-4.png"
+      ]
+    },
+    {
+      "package": "app.litelauncher.tv",
+      "name": "Lite Launcher",
+      "version": "1.2",
+      "versionCode": 200,
+      "file": "apks/app.litelauncher.tv.apk",
+      "sha256": "a4a4a068aec58c76a07f512cab9426ffb1a3d9d0935b867cc26caca9bcdecf24",
+      "size": 102959,
+      "homeActivity": "app.litelauncher.tv/.Home",
+      "screenshots": [
+        "/media/launchers/lite-1.png",
+        "/media/launchers/lite-2.png",
+        "/media/launchers/lite-3.png",
+        "/media/launchers/lite-4.png"
+      ]
+    },
+    {
+      "package": "io.github.kirillshchetinnikov.cutelauncher",
+      "name": "Cute Launcher",
+      "version": "1.8.7",
+      "versionCode": 301,
+      "file": "apks/io.github.kirillshchetinnikov.cutelauncher.apk",
+      "sha256": "809d988748381c504ff673f4398816913ca3861bdf8854479cf931667eb586a1",
+      "size": 46278186,
+      "homeActivity": "io.github.kirillshchetinnikov.cutelauncher/com.leanbitlab.ltvL.MainActivity",
+      "screenshots": [
+        "/media/launchers/cute-1.png",
+        "/media/launchers/cute-2.png",
+        "/media/launchers/cute-3.png",
+        "/media/launchers/cute-4.png"
+      ]
+    },
+    {
+      "package": "com.techgenius.tvoslauncher",
+      "name": "tvOS Launcher",
+      "version": "2.3.0",
+      "versionCode": 18,
+      "file": "apks/com.techgenius.tvoslauncher.apk",
+      "sha256": "6f37621fbb06a78800b09c60731790721f4e16ae54676c41e90d071db8e0d41a",
+      "size": 7181955,
+      "homeActivity": "com.techgenius.tvoslauncher/.MainActivity",
+      "screenshots": [
+        "/media/launchers/tvos-1.png",
+        "/media/launchers/tvos-2.png",
+        "/media/launchers/tvos-3.png",
+        "/media/launchers/tvos-4.png"
+      ]
+    }
+  ],
+  "apps": [
+    {
+      "package": "com.alphainventor.filemanager",
+      "name": "File Manager +",
+      "version": "3.8.5",
+      "versionCode": 2403085,
+      "file": "apks/com.alphainventor.filemanager.apk",
+      "sha256": "9027ce11dc9f6e7dd2046133af22e3b60959a4a1e72933ee82c7eb665557ccd1",
+      "size": 24219530
+    },
+    {
+      "package": "ru.vk.store.tv",
+      "name": "RuStore TV",
+      "version": "1.112.0.3",
+      "versionCode": 1112003,
+      "file": "apks/ru.vk.store.tv.apk",
+      "sha256": "b35f48892a59cf084d9e2243d1eda3582ebaa2dfc52c431dc5fefe737b448564",
+      "size": 22988471
+    },
+    {
+      "package": "ru.kinopoisk.tv",
+      "name": "Кинопоиск",
+      "version": "2.277.2",
+      "versionCode": 1218704,
+      "file": "apks/ru.kinopoisk.tv.apk",
+      "sha256": "83bc986f8bd2e083d4a9252a9c46d5277e8a05ff687cb4d14673f70d14eca0bf",
+      "size": 77805154
+    },
+    {
+      "package": "su.happ.proxyutility",
+      "name": "Happ",
+      "version": "4.13.0",
+      "versionCode": 1773,
+      "file": "apks/su.happ.proxyutility.apk",
+      "sha256": "a43952f87ad400b92dbb6fac43cc7325977d6af12d59dba72ee03d6c0557b8e8",
+      "size": 69536902
+    },
+    {
+      "package": "free.zona",
+      "name": "Zona",
+      "version": "3.0.79",
+      "versionCode": 1079,
+      "file": "apks/free.zona.apk",
+      "sha256": "1045a23766e107d33af4cfe9ec4a6570f35d54cf817fda4f3e4c4b589f8cc998",
+      "size": 21931525
+    },
+    {
+      "package": "ru.geckolab.aniblast",
+      "name": "AniBlast",
+      "version": "2.2.0",
+      "versionCode": 100000056,
+      "file": "apks/ru.geckolab.aniblast.apk",
+      "sha256": "081b64bdc50794a2af52ecd1e15ecf788c7aee0b556f2ee0d63b6e49ddf0315a",
+      "size": 52288079
+    },
+    {
+      "package": "com.vk.tv",
+      "name": "VK Видео",
+      "version": "2.126",
+      "versionCode": 70469,
+      "file": "apks/com.vk.tv.apk",
+      "sha256": "52ae9a35c9a79bc1a0dab660f4800fa1a237d40658c2fc0661490fbe4d01979f",
+      "size": 67239253
+    }
+  ],
+  "oemClient": {
+    "package": "com.dcw.oemserviceclient",
+    "name": "OEMClient",
+    "version": "1.2",
+    "versionCode": 102,
+    "file": "OEMClient.apk",
+    "sha256": "4e9f85d11479916db7cae2c3f2dc472375c74f323db09488ef09f04e24a31386",
+    "size": 1477425
+  }
+}

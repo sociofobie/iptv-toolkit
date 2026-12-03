@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#262820">
+  <title>iptv-toolkit — Настройка приставки</title>
+  <link rel="icon" href="/media/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="#main" aria-label="iptv-toolkit, к настройке"><img alt="" src="/media/mark.svg">iptv-toolkit</a>
+      <div class="toptools">
+        <span class="device-status"><span class="status-dot" aria-hidden="true"></span><span id="top-status">ADB · поиск</span></span>
+        <button id="guide-open" class="guide-button" type="button"><span data-icon="book"></span>Инструкция</button>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <nav class="step-nav" aria-label="Этапы настройки"><ol id="step-list"></ol></nav>
+      <section id="workspace" class="workspace" aria-label="Мастер настройки"></section>
+    </main>
+    <footer class="footer"><span><span class="footer-brand" aria-hidden="true"></span> iptv-toolkit</span><span>DV9135 <i>/</i> Android TV</span></footer>
+  </div>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <div class="dialog-head"><span class="dialog-symbol" data-icon="book"></span><button type="button" class="icon-button" data-action="close-guide" aria-label="Закрыть инструкцию"><span data-icon="close"></span></button></div>
+    <h2 id="guide-title">Включение отладки</h2>
+    <ol class="guide-steps">
+      <li><div><strong>Установите OEMClient</strong><p>Скопируйте APK на флешку, подключите её к приставке и откройте файл через файловый менеджер.</p><a class="text-action" href="/files/OEMClient.apk" download="OEMClient.apk"><span data-icon="download"></span>Скачать OEMClient.apk</a></div></li>
+      <li><div><strong>Откройте OEMClient</strong><p>На приставке нажмите <b lang="en">Set ADB True</b>.</p></div></li>
+      <li><div><strong>Откройте режим разработчика</strong><p>В настройках приставки откройте «Об устройстве» и нажмите на «Номер сборки» пять раз.</p></div></li>
+      <li><div><strong>Разрешите отладку</strong><p>Откройте «Для разработчиков», включите отладку по USB и подтвердите доступ этого компьютера на телевизоре. Для подключения по IP компьютер и приставка должны быть в одной локальной сети.</p></div></li>
+    </ol>
+    <div class="dialog-footer"><button type="button" class="primary" data-action="guide-done">Вернуться к настройке <span data-icon="arrow"></span></button></div>
+  </dialog>
+  <dialog id="gallery" aria-labelledby="gallery-title">
+    <div class="gallery-head"><h2 id="gallery-title">Вид домашнего экрана</h2><button type="button" class="icon-button" data-action="close-gallery" aria-label="Закрыть фотографии"><span data-icon="close"></span></button></div>
+    <img id="gallery-image" src="/media/launchers/simple-1.png" alt="" loading="lazy">
+    <div class="gallery-controls"><button type="button" class="icon-button" data-action="gallery-prev" aria-label="Предыдущий снимок"><span data-icon="back"></span></button><span id="gallery-count" aria-live="polite"></span><button type="button" class="icon-button" data-action="gallery-next" aria-label="Следующий снимок"><span data-icon="arrow"></span></button></div>
+  </dialog>
+  <div id="announce" role="status" aria-live="polite" class="sr-only"></div>
+  <noscript>Для работы мастера включите JavaScript и откройте приложение снова.</noscript>
+</body>
+</html>
