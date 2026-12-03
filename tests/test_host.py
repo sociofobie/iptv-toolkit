@@ -67,7 +67,7 @@ class LocalAppTests(unittest.TestCase):
 
     def test_apply_requires_valid_choices_and_runs_once(self):
         auth = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}
-        plan = dict(device="usb", serial="demo", launcher="example.home", previousLauncher="example.home", previousRemovable=True, apps=[],
+        plan = dict(device="usb", serial="demo", model="DV9135", launcher="example.home", previousLauncher="example.home", previousRemovable=True, apps=[],
                     cleanup=True, voice=False, phone=False, animations=True)
         self.assertEqual(self.request("POST", "/api/launcher-state", plan)[0], 403)
         status, preview = self.request("POST", "/api/launcher-state", plan, auth)

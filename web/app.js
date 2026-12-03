@@ -27,23 +27,28 @@ const token = new URLSearchParams(location.hash.slice(1)).get("token") || cached
 if (token) cached("iptv-token", token);
 const state = {
   step:0, reached:0, devices:[], device:null, catalog:null, launcher:"", launcherInfo:null, launcherError:"", apps:new Set(),
-  options:{cleanup:true, animations:true, voice:true, phone:true}, scanError:"", catalogError:"",
+  options:{cleanup:true, animations:true, voice:true, phone:true}, operatorTools:false, scanError:"", catalogError:"",
   scanned:false, scanning:false, connecting:false, mode:"edit", error:"", job:null, messages:[], result:null, pollError:""
 };
 const steps = ["Подключение","Оптимизация","Лаунчер","Приложения"];
 const titles = ["Подключение приставки","Настройка системы","Домашний экран","Установка приложений"];
 const intros = [
-  "Подключите DV9135 к компьютеру по USB или через одну локальную сеть.",
+  "Подключите DV8235 или DV9135 к компьютеру по USB или через одну локальную сеть.",
   "Выберите, какие службы отключить и как быстро будут сменяться экраны.",
-  "Выбранный лаунчер будет открываться при включении приставки и по кнопке «Домой».",
+  "Выберите лаунчер, который мастер назначит домашним экраном Android.",
   "Отметьте приложения для установки на приставку. Завершите настройку кнопкой «Применить»."
 ];
 const options = [
-  ["cleanup","layers","Очистка системы","Отключить операторские и дополнительные пакеты, включая KION, Google Cast и YouTube Music."],
+  ["cleanup","layers","Очистка системы","Отключить KION и дополнительные компоненты, в том числе Google Cast и YouTube Music, если они установлены."],
   ["animations","speed","Быстрые анимации","Сократить длительность системных переходов до 0,25×."],
   ["voice","mic","Отключить голосовой поиск","Кнопка голосового поиска Google перестанет вызывать помощника."],
   ["phone","phone","Отключить пульт с телефона","Отключить удалённое управление из приложения Google TV."]
 ];
+const operatorOption=["operatorTools","tv","Отключить службы МТС","Отключит операторский ТВ-вход и OEMClient, через который включают отладку. Для обычной очистки можно оставить включёнными."];
+const projectivy={package:"com.spocky.projengmenu",name:"Projectivy Launcher",installedOnly:true};
+const kionPackage="ru.mts.mtstv";
+function isDV8235() {return state.device?.model==="DV8235";}
+function modelOptions() {return isDV8235()?[...options,operatorOption]:options;}
 const appDescriptions = {
   "com.alphainventor.filemanager":"Файлы и накопители", "ru.vk.store.tv":"Магазин приложений", "ru.kinopoisk.tv":"Фильмы и сериалы",
   "su.happ.proxyutility":"Сетевой клиент", "free.zona":"Видеокаталог", "ru.geckolab.aniblast":"Аниме", "com.vk.tv":"Видео"
@@ -61,9 +66,14 @@ function notice(text) { $("#announce").textContent=text; }
 function button(action,label,kind="secondary",glyph="") {
   return `<button type="button" class="${kind}" data-action="${action}">${esc(label)}${glyph?icon(glyph):""}</button>`;
 }
-function selectedLauncher() { return state.catalog?.launchers.find(x=>x.package===state.launcher); }
+function launcherChoices() {
+  const bundled=state.catalog?.launchers||[];
+  return state.launcherInfo?.installed.includes(projectivy.package)?[projectivy,...bundled]:bundled;
+}
+function selectedLauncher() { return launcherChoices().find(x=>x.package===state.launcher); }
 function launcherName(pkg) {
-  if(pkg==="ru.mts.mtstv")return "KION / МТС ТВ";
+  if(pkg===kionPackage)return "KION / МТС ТВ";
+  if(pkg===projectivy.package)return projectivy.name;
   return state.catalog?.launchers.find(x=>x.package===pkg)?.name || pkg;
 }
 function willRemove() {
@@ -71,7 +81,14 @@ function willRemove() {
   return old?.removable && old.current && state.launcher && old.current!==state.launcher ? launcherName(old.current) : "";
 }
 function preselectHome() {
-  if(!state.launcher && state.catalog?.launchers.some(x=>x.package===state.launcherInfo?.current))state.launcher=state.launcherInfo.current;
+  const info=state.launcherInfo;
+  if(state.launcher || !info || !state.catalog)return;
+  const choices=launcherChoices();
+  if(choices.some(x=>x.package===info.current))state.launcher=info.current;
+  else if(isDV8235() && info.current===kionPackage){
+    const installed=choices.filter(x=>info.installed.includes(x.package));
+    if(installed.length===1 && installed[0].installedOnly)state.launcher=projectivy.package;
+  }
 }
 async function readLauncherInfo(device) {
   const info=await api("/api/launcher-state",{device:device.id,serial:device.serial});
@@ -92,8 +109,8 @@ async function loadLauncherInfo() {
   if(state.mode==="edit" && state.step===2)render();
 }
 function selectTarget(item) {
-  if(item?.id===state.device?.id && item?.serial===state.device?.serial)return;
-  state.device=item;state.launcher="";state.reached=0;loadLauncherInfo();renderNav();
+  if(item?.id===state.device?.id && item?.serial===state.device?.serial && item?.model===state.device?.model)return;
+  state.device=item;state.launcher="";state.operatorTools=false;state.reached=0;loadLauncherInfo();renderNav();
 }
 function canNext() { return state.step===0?Boolean(state.device):state.step>=2?Boolean(state.launcherInfo&&selectedLauncher()):true; }
 function topStatus() {
@@ -108,17 +125,16 @@ function renderNav() {
   }).join("");
 }
 function artwork() {
-  return `<figure class="equipment"><img src="/media/receiver.webp" alt="" width="620" height="306"><figcaption><span>DV9135</span><span>Android TV</span></figcaption></figure>`;
+  return `<figure class="equipment"><img src="/media/receiver.webp" alt="" width="620" height="306"><figcaption><span id="equipment-model">${esc(state.device?.model||"DV8235 / DV9135")}</span><span>Android TV</span></figcaption></figure>`;
 }
 function summary() {
   const done=state.mode==="done"&&state.result;
   const launcher=done?state.result.launcher:selectedLauncher()?.name;
   const removed=done?state.result.removedLauncher:willRemove();
-  const settings={cleanup:"Очистка системы",animations:"Анимации 0,25×",voice:"Отключить голосовой поиск",phone:"Отключить пульт с телефона"};
-  const actions=Object.entries(settings).filter(([key])=>state.options[key]).map(([,label])=>label);
-  return `<dl class="summary"><div><dt>Приставка</dt><dd>${esc(state.device?.model||"DV9135")}<small>${esc(state.device?.id)}</small>${state.device?.serial!==state.device?.id?`<small>S/N ${esc(state.device?.serial)}</small>`:""}</dd></div><div><dt>Лаунчер</dt><dd>${esc(launcher||"—")}</dd></div>
+  const actions=modelOptions().filter(([key])=>key==="operatorTools"?state.operatorTools:state.options[key]).map(([key,,label])=>key==="animations"?"Анимации 0,25×":label);
+  return `<dl class="summary"><div><dt>Приставка</dt><dd>${esc(state.device?.model||"—")}<small>${esc(state.device?.id)}</small>${state.device?.serial!==state.device?.id?`<small>S/N ${esc(state.device?.serial)}</small>`:""}</dd></div><div><dt>Лаунчер</dt><dd>${esc(launcher||"—")}${!done&&selectedLauncher()?.installedOnly?`<small class="summary-note">С приставки · без установки APK</small>`:""}</dd></div>
     ${removed?`<div><dt>${done?"Удалённый лаунчер":"Будет удалён"}</dt><dd>${esc(removed)}</dd></div>`:""}
-    ${done?`<div><dt>Проверено отключённых пакетов</dt><dd>${esc(state.result.disabled)}</dd></div>`:`<div><dt>Оптимизация</dt><dd>${actions.map(esc).join("<br>")||"Пропустить"}</dd></div>`}
+    ${done?`<div><dt>Проверено отключённых пакетов</dt><dd>${esc(state.result.disabled)}</dd></div>${Number.isInteger(state.result.newlyDisabled)?`<div><dt>Из них отключено впервые за этот запуск</dt><dd>${state.result.newlyDisabled}</dd></div>`:""}`:`<div><dt>Оптимизация</dt><dd>${actions.map(esc).join("<br>")||"Пропустить"}</dd></div>`}
     <div><dt>${done?"Проверено приложений":"Приложения"}</dt><dd>${done?esc(state.result.apps):`${state.apps.size} из ${state.catalog?.apps.length??0}`}</dd></div></dl>`;
 }
 function hero() {
@@ -134,7 +150,7 @@ function deviceList() {
     const ready=item.state==="device" && item.compatible && Boolean(item.serial);
     const found=item.state==="discovered", picked=ready && state.device?.id===item.id && state.device.serial===item.serial;
     const network=item.id.includes(":") || found;
-    const status=ready?"Готова к настройке":found?"Обнаружена в сети":item.state==="unauthorized"?"Подтвердите доступ на ТВ":item.state==="offline"?"Нет связи":"Требуется DV9135";
+    const status=ready?"Готова к настройке":found?"Обнаружена в сети":item.state==="unauthorized"?"Подтвердите доступ на ТВ":item.state==="offline"?"Нет связи":"Поддерживаются DV8235 и DV9135";
     return `<button type="button" class="device-row ${picked?"selected":""}" data-device="${i}" ${ready?`aria-pressed="${picked}"`:""} ${ready||found?"":"disabled"}>
       <span class="device-icon">${icon("tv")}</span><span class="device-text"><strong>${esc(deviceTitle(item))}</strong><span class="device-address">${network?"Сеть":"USB"} · ${esc(item.id)}</span><small>${esc(status)}</small></span>
       <span class="${found?"connection-arrow":"radio-dot"}" aria-hidden="true">${found?icon("link"):picked?'<b></b>':""}</span></button>`;
@@ -148,17 +164,20 @@ function connection() {
     <p id="connect-status" role="status" class="inline-status"></p>`;
 }
 function optimizations() {
-  return `<div class="panel-heading"><h2>Параметры оптимизации</h2></div><p class="option-hint">Мастер применит только отмеченные параметры.</p><div class="options">${options.map(([key,glyph,label,help])=>
-    `<label class="opt-row"><span class="opt-symbol">${icon(glyph)}</span><span class="opt-text"><strong>${label}</strong><small>${help}</small></span><input type="checkbox" class="switch-input" name="opt" value="${key}" ${state.options[key]?"checked":""}><span class="switch" aria-hidden="true"></span></label>`
+  return `<div class="panel-heading"><h2>Параметры оптимизации</h2></div><p class="option-hint">Профиль ${esc(state.device?.model)}. Мастер применит только отмеченные параметры.</p><div class="options">${modelOptions().map(([key,glyph,label,help])=>
+    `<label class="opt-row"><span class="opt-symbol">${icon(glyph)}</span><span class="opt-text"><strong>${label}</strong><small>${help}</small></span><input type="checkbox" class="switch-input" name="opt" value="${key}" ${(key==="operatorTools"?state.operatorTools:state.options[key])?"checked":""}><span class="switch" aria-hidden="true"></span></label>`
   ).join("")}</div>`;
 }
 function launchers() {
   if (!state.catalog) return catalogFailure();
   const info=state.launcherInfo;
   if(!info)return `<div class="panel-heading"><h2>Домашний экран приставки</h2></div><div class="empty-state" role="status"><strong>${state.launcherError?"Не удалось прочитать настройки":"Проверяем лаунчеры…"}</strong><p>${esc(state.launcherError||"Запрашиваем текущий домашний экран и список установленных пакетов.")}</p>${state.launcherError?button("launcher-info","Повторить"):""}</div>`;
-  const current=info.current?`Сейчас кнопка «Домой» открывает <b>${esc(launcherName(info.current))}</b>.`:"На приставке не определён текущий домашний экран.";
-  return `<div class="panel-heading"><h2>Выберите лаунчер</h2></div><p class="option-hint">${current}</p><fieldset class="launcher-grid"><legend class="sr-only">Домашний экран</legend>${state.catalog.launchers.map((x,i)=>{
+  const current=info.current?`Android назначил <b>${esc(launcherName(info.current))}</b> домашним экраном.`:"На приставке не определён текущий домашний экран.";
+  return `<div class="panel-heading"><h2>Выберите лаунчер</h2></div><p class="option-hint">${current}</p><fieldset class="launcher-grid"><legend class="sr-only">Домашний экран</legend>${launcherChoices().map((x,i)=>{
     const chosen=state.launcher===x.package;
+    if(x.installedOnly){
+      return `<div class="launcher-card installed-launcher"><label class="launcher-choice"><input type="radio" name="launcher" value="${esc(x.package)}" ${chosen?"checked":""}><span class="launcher-mark mark-0" aria-hidden="true">P</span><span class="launcher-meta"><strong>${esc(x.name)}</strong><small>Установлен на приставке · без установки APK</small></span><span class="radio-dot" aria-hidden="true"><b></b></span></label></div>`;
+    }
     const monogram=/simple/i.test(x.name)?"S":/cute/i.test(x.name)?"C":/lite/i.test(x.name)?"L":"tv";
     const images=galleryImages(x);
     const preview=images.length?`<button type="button" class="launcher-photo" data-gallery="${i}" aria-label="Посмотреть фотографии ${esc(x.name)}"><img src="${esc(images[0])}" alt="" loading="lazy"><span>${icon("search")}<b>${images.length}</b></span></button>`:"";
@@ -169,7 +188,7 @@ function launchers() {
 function launcherEffect() {
   const old=willRemove();
   if(old)return `${icon("info")}<span>После проверки нового домашнего экрана мастер удалит лаунчер <b>${esc(old)}</b> из профиля владельца.</span>`;
-  return `${icon("info")}Если KION перехватывает «Домой», мастер отключит его после проверки нового лаунчера.`;
+  return `${icon("info")}Если KION мешает назначить выбранный лаунчер, мастер отключит KION при переключении домашнего экрана.`;
 }
 function apps() {
   if (!state.catalog) return catalogFailure();
@@ -208,6 +227,7 @@ function goto(step) { state.error="";state.step=step;state.reached=Math.max(step
 function updateDiscovery() {
   topStatus();
   const list=$("#devices-list"); if(!list) return;
+  const model=$("#equipment-model");if(model)model.textContent=state.device?.model||"DV8235 / DV9135";
   const html=deviceList();
   if(list.dataset.markup!==html){
     const active=list.contains(document.activeElement)?document.activeElement?.dataset.device:undefined;
@@ -224,7 +244,7 @@ async function scan() {
     const data=await api("/api/devices");
     if(scanVersion!==scanId || state.step!==0 || state.mode!=="edit")return;
     state.devices=Array.isArray(data.devices)?data.devices:[];state.scanError="";
-    if (state.device && !state.devices.some(x=>x.id===state.device.id && x.serial===state.device.serial && x.compatible && x.state==="device")){selectTarget(null);notice("Подключение потеряно. Выберите приставку снова.");}
+    if (state.device && !state.devices.some(x=>x.id===state.device.id && x.serial===state.device.serial && x.model===state.device.model && x.compatible && x.state==="device")){selectTarget(null);notice("Подключение потеряно. Выберите приставку снова.");}
   } catch (e) {if(state.step===0 && state.mode==="edit"){state.devices=[];selectTarget(null);state.scanError=e.message;}}
   finally {state.scanning=false;state.scanned=true;scanButton?.classList.remove("busy-icon");updateDiscovery();}
 }
@@ -249,7 +269,7 @@ async function loadCatalog() {
   if(state.step>0||state.mode!=="edit")render();
 }
 function getPlan() {
-  return {device:state.device.id,serial:state.device.serial,launcher:state.launcher,previousLauncher:state.launcherInfo.current,previousRemovable:state.launcherInfo.removable,apps:[...state.apps],...state.options};
+  return {device:state.device.id,model:state.device.model,serial:state.device.serial,launcher:state.launcher,previousLauncher:state.launcherInfo.current,previousRemovable:state.launcherInfo.removable,apps:[...state.apps],...state.options,...(isDV8235()?{operatorTools:state.operatorTools}:{})};
 }
 async function apply() {
   if(state.mode!=="edit")return;
@@ -260,13 +280,13 @@ async function apply() {
     const reviewed=state.launcherInfo;
     const actual=await readLauncherInfo(state.device);
     state.launcherInfo=actual;
-    if(actual.current!==reviewed.current || actual.removable!==reviewed.removable){
+    if(actual.current!==reviewed.current || actual.removable!==reviewed.removable || !selectedLauncher()){
       state.mode="edit";state.step=2;state.reached=2;state.launcher="";preselectHome();
       state.error="Домашний экран приставки изменился. Проверьте выбор лаунчера ещё раз.";render(true);notice(state.error);return;
     }
     const data=await api("/api/apply",getPlan());
     if(!data.id)throw new Error("Сервер не вернул номер операции.");
-    state.job=String(data.id);state.mode="running";cached("iptv-job",JSON.stringify({id:state.job,device:state.device,launcher:state.launcher,apps:[...state.apps],options:state.options}));
+    state.job=String(data.id);state.mode="running";cached("iptv-job",JSON.stringify({id:state.job,device:state.device,launcher:state.launcher,apps:[...state.apps],options:state.options,operatorTools:state.operatorTools}));
     await pollJob();
   } catch(e){state.mode="error";state.error=e.message;render(true);}
 }
@@ -289,7 +309,14 @@ async function pollJob() {
   }
   jobTimer=setTimeout(pollJob,1000);
 }
-function showGuide() {if(!$("#guide").open)$("#guide").showModal();}
+function setGuideModel(model) {
+  for(const radio of document.querySelectorAll('input[name="guide-model"]'))radio.checked=radio.value===model;
+  for(const section of document.querySelectorAll("[data-guide-model]"))section.hidden=section.dataset.guideModel!==model;
+}
+function showGuide() {
+  if(state.device)setGuideModel(state.device.model);
+  if(!$("#guide").open)$("#guide").showModal();
+}
 function galleryImages(launcher) {
   return Array.isArray(launcher?.screenshots)?launcher.screenshots.filter(url=>typeof url==="string"&&url.startsWith("/media/launchers/")):[];
 }
@@ -312,7 +339,7 @@ $("#guide-open").addEventListener("click",showGuide);
 $("#guide").addEventListener("click",e=>{if(e.target===$("#guide")){const rect=$("#guide").getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)$("#guide").close();}});
 document.addEventListener("click",e=>{
   const el=e.target.closest("button");if(!el||el.disabled)return;
-  if(el.dataset.gallery!==undefined){galleryLauncher=state.catalog?.launchers[Number(el.dataset.gallery)];galleryIndex=0;showPhoto();return;}
+  if(el.dataset.gallery!==undefined){galleryLauncher=launcherChoices()[Number(el.dataset.gallery)];galleryIndex=0;showPhoto();return;}
   if(el.dataset.step!==undefined)return goto(Number(el.dataset.step));
   if(el.dataset.device!==undefined){
     const item=state.devices[Number(el.dataset.device)];if(!item)return;
@@ -340,7 +367,11 @@ document.addEventListener("click",e=>{
 });
 document.addEventListener("change",e=>{
   const el=e.target;
-  if(el.name==="opt")state.options[el.value]=el.checked;
+  if(el.name==="guide-model")setGuideModel(el.value);
+  if(el.name==="opt"){
+    if(el.value==="operatorTools")state.operatorTools=isDV8235()&&el.checked;
+    else state.options[el.value]=el.checked;
+  }
   if(el.name==="launcher"){state.launcher=el.value;$("#launcher-effect").innerHTML=launcherEffect();const next=$('[data-action="next"]');if(next)next.disabled=!canNext();}
   if(el.name==="app"){
     if(el.checked)state.apps.add(el.value);else state.apps.delete(el.value);
@@ -351,7 +382,7 @@ document.addEventListener("change",e=>{
 document.addEventListener("submit",e=>{if(e.target.id==="ip-form"){e.preventDefault();connect($("#ip-address").value);}});
 try{
   const job=JSON.parse(cached("iptv-job")||"null");
-  if(job && job.id && job.device)Object.assign(state,{job:job.id,device:job.device,launcher:job.launcher,apps:new Set(job.apps),options:job.options,step:3,reached:3,mode:"running"});
+  if(job && job.id && job.device)Object.assign(state,{job:job.id,device:job.device,launcher:job.launcher,apps:new Set(job.apps),options:job.options,operatorTools:job.device.model==="DV8235"&&job.operatorTools===true,step:3,reached:3,mode:"running"});
 }catch{cached("iptv-job",null);}
 render();loadCatalog();if(state.mode==="running")pollJob();else scan();
 setInterval(()=>{if(!document.hidden)scan();},4500);

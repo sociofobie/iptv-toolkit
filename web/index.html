@@ -22,16 +22,25 @@
       <nav class="step-nav" aria-label="Этапы настройки"><ol id="step-list"></ol></nav>
       <section id="workspace" class="workspace" aria-label="Мастер настройки"></section>
     </main>
-    <footer class="footer"><span><span class="footer-brand" aria-hidden="true"></span> iptv-toolkit</span><span>DV9135 <i>/</i> Android TV</span></footer>
+    <footer class="footer"><span><span class="footer-brand" aria-hidden="true"></span> iptv-toolkit</span><span>DV8235 <i>/</i> DV9135</span></footer>
   </div>
   <dialog id="guide" aria-labelledby="guide-title">
     <div class="dialog-head"><span class="dialog-symbol" data-icon="book"></span><button type="button" class="icon-button" data-action="close-guide" aria-label="Закрыть инструкцию"><span data-icon="close"></span></button></div>
-    <h2 id="guide-title">Включение отладки</h2>
-    <ol class="guide-steps">
+    <h2 id="guide-title">Подключение по ADB</h2>
+    <fieldset class="guide-models">
+      <legend>Модель приставки</legend>
+      <label><input type="radio" name="guide-model" value="DV9135" checked>DV9135</label>
+      <label><input type="radio" name="guide-model" value="DV8235">DV8235</label>
+    </fieldset>
+    <ol class="guide-steps" data-guide-model="DV9135">
       <li><div><strong>Установите OEMClient</strong><p>Скопируйте APK на флешку, подключите её к приставке и откройте файл через файловый менеджер.</p><a class="text-action" href="/files/OEMClient.apk" download="OEMClient.apk"><span data-icon="download"></span>Скачать OEMClient.apk</a></div></li>
       <li><div><strong>Откройте OEMClient</strong><p>На приставке нажмите <b lang="en">Set ADB True</b>.</p></div></li>
       <li><div><strong>Откройте режим разработчика</strong><p>В настройках приставки откройте «Об устройстве» и нажмите на «Номер сборки» пять раз.</p></div></li>
       <li><div><strong>Разрешите отладку</strong><p>Откройте «Для разработчиков», включите отладку по USB и подтвердите доступ этого компьютера на телевизоре. Для подключения по IP компьютер и приставка должны быть в одной локальной сети.</p></div></li>
+    </ol>
+    <ol class="guide-steps" data-guide-model="DV8235" hidden>
+      <li><div><strong>Подключите приставку с включённой отладкой</strong><p>Подключите USB-кабель к компьютеру. Для подключения по сети откройте «Подключить по IP» и введите адрес приставки из той же локальной сети.</p></div></li>
+      <li><div><strong>Разрешите этому компьютеру отладку</strong><p>Когда на телевизоре появится запрос Android, нажмите «ОК». Выберите DV8235 в мастере, когда появится статус «Готова к настройке».</p></div></li>
     </ol>
     <div class="dialog-footer"><button type="button" class="primary" data-action="guide-done">Вернуться к настройке <span data-icon="arrow"></span></button></div>
   </dialog>

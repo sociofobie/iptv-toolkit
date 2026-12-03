@@ -1,4 +1,4 @@
-"""Device discovery and the DV9135 setup workflow. Only bundled, named actions are exposed."""
+"""Device discovery and model-specific setup for supported MTS Android TV boxes."""
 
 import hashlib
 import ipaddress
@@ -12,16 +12,23 @@ from pathlib import Path
 
 
 KION = "ru.mts.mtstv"
-CLEANUP = (
-    "com.dcw.oemserviceclient", "ru.smart_itech.oem",
+PROJECTIVY = "com.spocky.projengmenu"
+OEM_TOOLS = ("com.dcw.oemserviceclient", "ru.smart_itech.oem")
+SETUP_EXTRAS = (
     "com.google.android.tv.setup.customizationsample", "com.ref.hookendchecker",
-    "android.autoinstalls.config.sdmc", "com.sdmc.leakbackcustomer",
+    "android.autoinstalls.config.sdmc",
+)
+COMMON_CLEANUP = SETUP_EXTRAS + (
     "com.google.android.youtube.tvmusic", "com.google.android.play.games",
-    "com.sdmc.facTest", "com.sdmc.hwinfo", "com.google.android.apps.mediashell",
+    "com.sdmc.hwinfo", "com.google.android.apps.mediashell",
     "com.google.android.tvrecommendations", "com.android.printspooler",
     "com.google.android.syncadapters.calendar", "com.google.android.feedback",
-    "com.android.bluetoothmidiservice",
 )
+CLEANUP = OEM_TOOLS + COMMON_CLEANUP + (
+    "com.sdmc.leakbackcustomer", "com.sdmc.facTest", "com.android.bluetoothmidiservice",
+)
+PROFILES = {("DV9135", "DV9135-KRM"): CLEANUP,
+            ("DV8235", "SDMC_DV8235"): COMMON_CLEANUP}
 VOICE = "com.google.android.katniss"
 PHONE = "com.google.android.tv.remote.service"
 SCALES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
@@ -142,7 +149,7 @@ class Toolkit:
                 except DeviceError:
                     state = "offline"
             items.append(dict(id=key, model=model, serial=serial, state=state,
-                              compatible=bool(serial and model == "DV9135" and product == "DV9135-KRM"),
+                              compatible=bool(serial and (model, product) in PROFILES),
                               connection="network" if ":" in key or "._tcp" in key else "usb"))
         try:
             services = self._run("mdns", "services", timeout=5)
@@ -174,14 +181,16 @@ class Toolkit:
             raise DeviceError(f"Подключение не удалось. {message[:240]}")
         return f"ADB подключился к {address}."
 
-    def _target(self, device, serial):
+    def _target(self, device, serial, expected_model=None):
         if not all(isinstance(value, str) and 0 < len(value) <= 255 for value in (device, serial)):
             raise DeviceError("Выберите приставку повторно.")
         state, meta = self._transports().get(device, ("", {}))
         transport = meta.get("transport_id", "")
         if state != "device" or not transport.isdigit():
             raise DeviceError("Приставка отключилась или ожидает подтверждения ADB.")
-        if self._identity(transport) != ("DV9135", "DV9135-KRM", serial):
+        model, product, hardware_serial = self._identity(transport)
+        if ((model, product) not in PROFILES or hardware_serial != serial
+                or (expected_model is not None and model != expected_model)):
             raise DeviceError("Устройство изменилось. Обновите список и выберите приставку повторно.")
 
         # A transport ID belongs to one ADB connection, even if another box later gets the same IP.
@@ -190,15 +199,17 @@ class Toolkit:
 
         if shell("am", "get-current-user") != "0":
             raise DeviceError("Переключите Android на профиль владельца.")
-        return transport, shell
+        return transport, shell, PROFILES[model, product]
 
     def launcher_state(self, device, serial):
-        _, shell = self._target(device, serial)
+        _, shell, _ = self._target(device, serial)
         _, current, removable = current_home(shell)
         installed = packages(shell)
         catalog = json.loads((self.assets / "catalog.json").read_text(encoding="utf-8-sig"))
-        return {"current": current, "removable": removable,
-                "installed": [row["package"] for row in catalog["launchers"] if row["package"] in installed]}
+        available = [row["package"] for row in catalog["launchers"] if row["package"] in installed]
+        if PROJECTIVY in installed and resolved_home(shell, PROJECTIVY).startswith(PROJECTIVY + "/"):
+            available.append(PROJECTIVY)
+        return {"current": current, "removable": removable, "installed": available}
 
     def _apk(self, item):
         package = item["package"]
@@ -234,23 +245,57 @@ class Toolkit:
         catalog = json.loads((self.assets / "catalog.json").read_text(encoding="utf-8-sig"))
         apps = {a["package"]: a for a in catalog["apps"]}
         launchers = {a["package"]: a for a in catalog["launchers"]}
+        launchers[PROJECTIVY] = {"package": PROJECTIVY, "name": "Projectivy Launcher"}
         if plan["launcher"] not in launchers or any(p not in apps for p in picks):
             raise DeviceError("Выбранного приложения нет в комплекте.")
         launcher = launchers[plan["launcher"]]
-        selected = [launcher, *(apps[p] for p in picks)]
-        emit("Проверяем файлы выбранных приложений")
+        selected = [apps[p] for p in picks]
+        if launcher["package"] != PROJECTIVY:
+            selected.insert(0, launcher)
+        if selected:
+            emit("Проверяем файлы выбранных приложений")
         paths = {i["package"]: self._apk(i) for i in selected}
 
-        transport, shell = self._target(plan["device"], plan["serial"])
+        model = plan.get("model", "DV9135")
+        operator_tools = plan.get("operatorTools", False)
+        if not isinstance(model, str) or type(operator_tools) is not bool or (operator_tools and model != "DV8235"):
+            raise DeviceError("Проверьте модель и настройки служб МТС.")
+        transport, shell, profile = self._target(plan["device"], plan["serial"], model)
+        if model == "DV8235" and plan["cleanup"]:
+            if (shell("settings", "get", "global", "device_provisioned") != "1"
+                    or shell("settings", "--user", "0", "get", "secure", "user_setup_complete") != "1"):
+                profile = tuple(p for p in profile if p not in SETUP_EXTRAS)
+                emit("Первоначальная настройка Android TV ещё не завершена. Сохраняем её три пакета.")
         listing = shell("pm", "list", "packages", "--show-versioncode", "--user", "0")
         versions = {pkg: int(code) for pkg, code in re.findall(rf"^package:({PKG})\s+versionCode:(\d+)\s*$", listing, re.M)}
         if "android" not in versions:
             raise DeviceError("Диспетчер пакетов Android ещё не готов.")
         disabled = set(shell("pm", "list", "packages", "-d", "--user", "0").splitlines())
 
+        def numeric_version(value):
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value):
+                return ()
+            parts = [int(part) for part in value.split(".")]
+            while len(parts) > 1 and parts[-1] == 0:
+                parts.pop()
+            return tuple(parts)
+
         def install(item):
             pkg, name, code = item["package"], item["name"], item["versionCode"]
-            if versions.get(pkg, -1) < code:
+            needs_install = versions.get(pkg, -1) < code
+            kept = f"{name} уже установлен"
+            bundled_version = numeric_version(item.get("version"))
+            if needs_install and pkg in versions and bundled_version:
+                dump = shell("dumpsys", "package", pkg)
+                # Only the active Packages section describes the running APK of an updated system app.
+                active = ("\n" + dump).partition("\nPackages:\n")[2]
+                active = re.split(r"^\S", active, maxsplit=1, flags=re.M)[0]
+                package = ("\n" + active).partition(f"\n  Package [{pkg}]")[2].partition("\n  Package [")[0]
+                reported = re.search(r"^[ \t]+versionName=([^\s]+)[ \t]*$", package, re.M)
+                if reported and numeric_version(reported[1]) > bundled_version:
+                    needs_install = False
+                    kept = f"{name}: сохраняем установленную версию {reported[1]} (в комплекте {item['version']})"
+            if needs_install:
                 emit(f"Устанавливаем {name}")
                 result = self._run("-t", transport, "install", "-r", "--user", "0", paths[pkg], timeout=240)
                 if "Success" not in result.splitlines():
@@ -259,7 +304,7 @@ class Toolkit:
                 if f"package:{pkg} versionCode:{code}" not in check.splitlines():
                     raise DeviceError(f"Не удалось подтвердить установку {name}.")
             else:
-                emit(f"{name} уже установлен")
+                emit(kept)
             if f"package:{pkg}" in disabled:
                 shell("pm", "enable", "--user", "0", pkg)
                 if f"package:{pkg}" not in shell("pm", "list", "packages", "-e", "--user", "0", pkg).splitlines():
@@ -307,7 +352,12 @@ class Toolkit:
             raise DeviceError("Домашний экран изменился. Вернитесь к выбору лаунчера и проверьте замену.")
         remove_previous = removable and previous != pkg and plan.get("previousLauncher") == previous
         old_name = launchers.get(previous, {}).get("name", previous)
-        install(launcher)
+        if pkg == PROJECTIVY:
+            if pkg not in versions or f"package:{pkg}" in disabled:
+                raise DeviceError("Projectivy Launcher недоступен. Проверьте выбор домашнего экрана.")
+            emit("Используем установленный Projectivy Launcher")
+        else:
+            install(launcher)
         component = resolved_home(shell, pkg)
         if not component.startswith(pkg + "/"):
             raise DeviceError(f"{launcher['name']} не объявляет доступный домашний экран для этого профиля.")
@@ -321,6 +371,12 @@ class Toolkit:
         def check_home():
             shell("input", "keyevent", "KEYCODE_HOME")
             if not resolved_home(shell).startswith(pkg + "/") or not foreground(pkg, stable=True):
+                if pkg != PROJECTIVY and PROJECTIVY in versions and foreground(PROJECTIVY):
+                    services = shell("settings", "--user", "0", "get", "secure", "enabled_accessibility_services")
+                    if any(service.startswith(PROJECTIVY + "/") for service in services.split(":")):
+                        raise DeviceError("После нажатия «Домой» открылся Projectivy Launcher. "
+                                          "Чтобы переключиться на другой лаунчер, отключите службу Projectivy "
+                                          "в специальных возможностях приставки и повторите настройку.")
                 raise DeviceError("Кнопка «Домой» не открывает выбранный лаунчер. Завершите его первый запуск на телевизоре. "
                                   "Если другой лаунчер перехватывает кнопку, отключите его службу в специальных возможностях.")
 
@@ -381,7 +437,10 @@ class Toolkit:
                 shell("pm", "disable-user", "--user", "0", previous)
                 set_home(component)
                 check_home()
-            targets = list(CLEANUP) if plan["cleanup"] else []
+            targets = list(profile) if plan["cleanup"] else []
+            if operator_tools:
+                emit("Отключаем OEMClient и операторский ТВ-вход МТС")
+                targets.extend(OEM_TOOLS)
             if plan["voice"]:
                 targets.append(VOICE)
             if plan["phone"]:
@@ -396,8 +455,8 @@ class Toolkit:
                     shell("settings", "put", "global", key, "0.25")
                     if shell("settings", "get", "global", key) != "0.25":
                         raise DeviceError(f"Не удалось проверить настройку {key}.")
-            for item in selected[1:]:
-                install(item)
+            for package in picks:
+                install(apps[package])
 
             expected = {p for p in targets if p in versions}
             if kion_restore or (plan["cleanup"] and KION in versions):
@@ -437,4 +496,5 @@ class Toolkit:
                 raise DeviceError(f"{old_name} удалён. Не удалось повторно подтвердить «Домой»: {exc}") from exc
         emit("Проверка завершена")
         return {"launcher": launcher["name"], "apps": len(picks), "disabled": count,
+                "newlyDisabled": len(newly_disabled) + int(bool(kion_restore)),
                 "animations": plan["animations"], "removedLauncher": old_name if remove_previous else ""}

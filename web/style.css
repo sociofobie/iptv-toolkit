@@ -121,6 +121,10 @@ h2{font-size:clamp(22px,2.02vw,31px);line-height:1.2;letter-spacing:-.038em;font
 .launcher-mark{width:41px;height:39px;border-radius:6px;display:grid;place-items:center;font-size:23px;font-weight:590;letter-spacing:-.06em;line-height:1}
 .mark-0{color:#e6e8cd;background:#49503d}.mark-1{color:#4a412e;background:#dfb46d}.mark-2{color:#f4dfbe;background:#9c654f}.mark-3{color:#dedfce;background:#444956}
 .launcher-meta{gap:3px}
+.launcher-card.installed-launcher{grid-column:1/-1;min-height:0}
+.installed-launcher .launcher-choice{flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;padding:13px 15px}
+.installed-launcher .launcher-mark{flex:none}
+.installed-launcher .radio-dot{position:static;margin-left:auto}
 .panel-note{display:flex;align-items:flex-start;gap:8px;color:var(--muted);margin:17px 0 23px}
 .panel-note .icon{width:16px;height:16px;margin-top:1px}
 .app-row{padding:10px 0;gap:12px}
@@ -137,6 +141,7 @@ h2{font-size:clamp(22px,2.02vw,31px);line-height:1.2;letter-spacing:-.038em;font
 .summary dt{font-size:13px}
 .summary dd{margin:0;font-size:15px;font-weight:500;overflow-wrap:anywhere;text-align:right}
 .summary dd small{display:block;color:var(--muted);font:12px/1.5 Consolas,ui-monospace,monospace}
+.summary dd .summary-note{font-family:inherit;font-weight:400}
 .footer{margin:22px 0 30px;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#a5a890}
 .footer>span{gap:8px}
 .footer i{font-style:normal;color:#686d59}
@@ -145,6 +150,12 @@ dialog{width:min(536px,calc(100% - 32px));max-height:85dvh;margin:auto;padding:2
 dialog::backdrop{background:rgba(22,24,17,.73)}
 .dialog-head{margin-bottom:15px}
 .dialog-symbol{background:var(--cream);border-radius:8px;width:42px;height:42px}
+.guide-models{display:flex;gap:8px;border:0;padding:0;margin:20px 0 0}
+.guide-models legend{padding:0;margin-bottom:6px;color:var(--muted);font-size:13px}
+.guide-models label{display:flex;align-items:center;gap:6px;padding:7px 12px;min-height:40px;border:1px solid var(--line);border-radius:7px;cursor:pointer;font-size:14px}
+.guide-models label:has(:checked){background:var(--cream);border-color:#74795c}
+.guide-models label:has(:focus-visible){outline:3px solid var(--focus);outline-offset:3px}
+.guide-models input{margin:0;accent-color:var(--ink)}
 .guide-steps{counter-reset:guide;list-style:none;margin:23px 0 14px;padding:0}
 .guide-steps li{display:flex;gap:13px;padding:12px 0;border-top:1px solid var(--line);counter-increment:guide}
 .guide-steps li::before{content:counter(guide);display:grid;place-items:center;background:var(--cream);width:24px;height:24px;border-radius:50%;flex:none;font-size:12px;font-weight:550}

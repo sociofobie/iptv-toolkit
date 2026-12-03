@@ -1,4 +1,4 @@
-"""Local Windows window and loopback transport for the DV9135 setup wizard."""
+"""Local Windows window and loopback transport for the Android TV setup wizard."""
 
 import ctypes
 import hmac
@@ -13,23 +13,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from device import PKG, Toolkit
+from device import PKG, PROJECTIVY, Toolkit
 
 
 class ActiveRun:
     def __init__(self, toolkit, catalog):
         self.toolkit = toolkit
-        self.launchers = {item["package"] for item in catalog["launchers"]}
+        self.launchers = {item["package"] for item in catalog["launchers"]} | {PROJECTIVY}
         self.apps = {item["package"] for item in catalog["apps"]}
         self.lock = threading.Lock()
         self.job = {}
 
     def start(self, plan):
-        for field in ("device", "serial", "launcher"):
+        for field in ("device", "serial", "model", "launcher"):
             if not isinstance(plan.get(field), str) or not 0 < len(plan[field]) <= 255:
                 raise ValueError("Выберите приставку и лаунчер.")
         if plan["launcher"] not in self.launchers:
-            raise ValueError("Выберите лаунчер из комплекта.")
+            raise ValueError("Выберите лаунчер из списка для этой приставки.")
         previous = plan.get("previousLauncher")
         if (not isinstance(previous, str) or len(previous) > 255 or (previous and not re.fullmatch(PKG, previous))
                 or type(plan.get("previousRemovable")) is not bool):
@@ -41,6 +41,8 @@ class ActiveRun:
             raise ValueError("В списке есть повторяющиеся приложения.")
         if not all(type(plan.get(k)) is bool for k in ("cleanup", "voice", "phone", "animations")):
             raise ValueError("Проверьте параметры оптимизации.")
+        if type(plan.get("operatorTools", False)) is not bool or (plan.get("operatorTools") and plan["model"] != "DV8235"):
+            raise ValueError("Проверьте параметры служб МТС для выбранной модели.")
         with self.lock:
             if self.job.get("status") == "running":
                 raise ValueError("Дождитесь завершения текущей настройки.")

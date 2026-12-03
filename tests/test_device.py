@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from device import CLEANUP, KION, PHONE, VOICE, DeviceError, Toolkit, local_address
+from device import CLEANUP, COMMON_CLEANUP, KION, OEM_TOOLS, PHONE, PROJECTIVY, SETUP_EXTRAS, VOICE, DeviceError, Toolkit, local_address
 
 
 BOX = "192.168.1.25:5555"
@@ -28,6 +28,8 @@ class AndroidStub(Toolkit):
         self.removals = []
         self.fail_home = False
         self.serial = "test-serial"
+        self.model, self.product = "DV9135", "DV9135-KRM"
+        self.setup_complete = "1"
 
     def _run(self, *args, timeout=15):
         if args == ("devices", "-l"):
@@ -46,9 +48,12 @@ class AndroidStub(Toolkit):
         assert args[0] == "shell", args
         args = args[1:]
         if args[0] == "getprop":
-            return {"ro.product.model": "DV9135", "ro.product.device": "DV9135-KRM", "ro.serialno": self.serial}[args[1]]
+            return {"ro.product.model": self.model, "ro.product.device": self.product, "ro.serialno": self.serial}[args[1]]
         if args == ("am", "get-current-user"):
             return "0"
+        if args in (("settings", "get", "global", "device_provisioned"),
+                    ("settings", "--user", "0", "get", "secure", "user_setup_complete")):
+            return self.setup_complete
         if args[:3] == ("pm", "list", "packages"):
             packages = self.versions if args[-1] == "0" else [p for p in self.versions if p == args[-1]]
             if "--show-versioncode" in args:
@@ -124,6 +129,52 @@ class SetupTests(unittest.TestCase):
         self.tv.versions[package] = 3
         self.plan["previousLauncher"] = package
         self.plan["previousRemovable"] = True
+
+    def test_dv8235_profile_follows_live_model_and_selects_only_its_packages(self):
+        self.tv.model, self.tv.product = "DV8235", "SDMC_DV8235"
+        self.tv.versions[PROJECTIVY] = 76
+        self.tv.focus = PROJECTIVY  # KION still owns the Android role.
+        self.plan.update(model="DV8235", launcher=PROJECTIVY, previousLauncher=KION, previousRemovable=False, apps=[])
+        for pkg in (*COMMON_CLEANUP, VOICE):
+            if pkg != "com.ref.hookendchecker":
+                self.tv.disabled.add(pkg)
+        critical = {"com.sdmc.GlobalKey", "com.sdmc.bluetoothconnect", "com.sdmc.standbyserver",
+                    "com.sdmc.networkmonitor", "com.sdmc.cleardataservice", "com.droidlogic.otaupgrade",
+                    "com.google.android.youtube.tv", "com.android.vending", "com.alphainventor.filemanager"}
+        self.tv.versions.update(dict.fromkeys(critical, 1))
+        self.assertTrue(self.tv.devices()[0]["compatible"])
+        self.assertIn(PROJECTIVY, self.tv.launcher_state(BOX, self.tv.serial)["installed"])
+        first = self.tv.apply(self.plan, lambda _: None)
+        self.assertEqual((first["disabled"], first["newlyDisabled"]), (14, 3))
+        self.assertEqual(self.tv.disabled, {*COMMON_CLEANUP, KION, VOICE, PHONE})
+        self.assertEqual((self.tv.role, self.tv.focus), (PROJECTIVY, PROJECTIVY))
+        self.assertFalse(self.tv.removals or self.tv.installations)
+        self.plan.update(previousLauncher=PROJECTIVY, previousRemovable=True, operatorTools=True)
+        second = self.tv.apply(self.plan, lambda _: None)
+        self.assertEqual((second["disabled"], second["newlyDisabled"]), (16, 2))
+        self.assertTrue(set(OEM_TOOLS) <= self.tv.disabled)
+        self.assertFalse(critical & self.tv.disabled)
+        self.assertEqual(self.tv.apply(self.plan, lambda _: None)["newlyDisabled"], 0)
+
+    def test_dv8235_requires_matching_model_and_product(self):
+        self.tv.model, self.tv.product = "DV8235", "DV9135-KRM"
+        self.plan["model"] = "DV8235"
+        self.assertFalse(self.tv.devices()[0]["compatible"])
+        with self.assertRaisesRegex(DeviceError, "изменилось"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.tv.product = "SDMC_DV8235"
+        self.plan["model"] = "DV9135"
+        with self.assertRaisesRegex(DeviceError, "изменилось"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.assertFalse(self.tv.installations or self.tv.disabled)
+
+    def test_dv8235_keeps_first_setup_components_until_provisioned(self):
+        self.tv.model, self.tv.product = "DV8235", "SDMC_DV8235"
+        self.tv.setup_complete = "0"
+        self.plan["model"] = "DV8235"
+        self.tv.apply(self.plan, lambda _: None)
+        self.assertFalse(set(SETUP_EXTRAS) & self.tv.disabled)
+        self.assertIn(KION, self.tv.disabled)
 
     def test_preview_reads_only_and_prefers_owner_role_over_kion(self):
         self.previous()
@@ -244,7 +295,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((self.tv.role, self.tv.focus), (LAUNCHER, LAUNCHER))
         self.assertEqual(len(self.tv.settings), 3)
         self.tv.versions[PLAYER] = 200
-        self.assertEqual(self.tv.apply(self.plan, lambda _: None), first)
+        self.assertEqual(first["newlyDisabled"], 19)
+        self.assertEqual(self.tv.apply(self.plan, lambda _: None), {**first, "newlyDisabled": 0})
         self.assertEqual(self.tv.installations, [LAUNCHER, PLAYER])
         self.assertEqual(self.tv.versions[PLAYER], 200)
 
