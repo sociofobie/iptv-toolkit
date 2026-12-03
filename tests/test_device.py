@@ -10,6 +10,7 @@ from device import CLEANUP, KION, PHONE, VOICE, DeviceError, Toolkit, local_addr
 
 BOX = "192.168.1.25:5555"
 LAUNCHER = "app.launcher"
+OLD = "app.previous"
 PLAYER = "app.player"
 
 
@@ -18,11 +19,13 @@ class AndroidStub(Toolkit):
     def __init__(self, root):
         super().__init__(root)
         self.versions = {"android": 30, KION: 2, **dict.fromkeys((*CLEANUP, VOICE, PHONE), 1)}
+        self.system = set(self.versions)
         self.disabled = set()
         self.role = KION
         self.focus = KION
         self.settings = {}
         self.installations = []
+        self.removals = []
         self.fail_home = False
         self.serial = "test-serial"
 
@@ -50,7 +53,17 @@ class AndroidStub(Toolkit):
             packages = self.versions if args[-1] == "0" else [p for p in self.versions if p == args[-1]]
             if "--show-versioncode" in args:
                 return "\n".join(f"package:{p} versionCode:{self.versions[p]}" for p in packages)
-            return "\n".join(f"package:{p}" for p in packages if (p in self.disabled) == ("-d" in args))
+            return "\n".join(f"package:{p}" for p in packages
+                             if ("-d" not in args or p in self.disabled)
+                             and ("-e" not in args or p not in self.disabled)
+                             and ("-3" not in args or p not in self.system))
+        if args[:5] == ("pm", "uninstall", "-k", "--user", "0"):
+            pkg = args[-1]
+            assert pkg not in self.system and self.role == self.focus == LAUNCHER
+            self.removals.append(pkg)
+            del self.versions[pkg]
+            self.disabled.discard(pkg)
+            return "Success"
         if args[:3] == ("cmd", "package", "resolve-activity"):
             pkg = args[-1] if "-p" in args else KION if KION not in self.disabled else self.role
             if pkg in self.disabled or pkg not in self.versions:
@@ -96,15 +109,119 @@ class SetupTests(unittest.TestCase):
         assets = root / "assets"
         assets.mkdir()
         rows = []
-        for pkg in (LAUNCHER, PLAYER):
+        for pkg in (LAUNCHER, OLD, PLAYER):
             name = pkg + ".apk"
             (assets / name).write_bytes(pkg.encode())
             rows.append(dict(package=pkg, name=pkg, versionCode=3, file=name,
                              sha256=hashlib.sha256(pkg.encode()).hexdigest()))
-        (assets / "catalog.json").write_text(json.dumps({"launchers": rows[:1], "apps": rows[1:]}))
+        (assets / "catalog.json").write_text(json.dumps({"launchers": rows[:2], "apps": rows[2:]}))
         self.tv = AndroidStub(root)
         self.plan = dict(device=BOX, serial=self.tv.serial, launcher=LAUNCHER, apps=[PLAYER],
                          cleanup=True, voice=True, phone=True, animations=True)
+
+    def previous(self, package=OLD):
+        self.tv.role = self.tv.focus = package
+        self.tv.versions[package] = 3
+        self.plan["previousLauncher"] = package
+        self.plan["previousRemovable"] = True
+
+    def test_preview_reads_only_and_prefers_owner_role_over_kion(self):
+        self.previous()
+        self.tv.versions[LAUNCHER] = 3
+        info = self.tv.launcher_state(BOX, self.tv.serial)
+        self.assertEqual(info, dict(current=OLD, removable=True, installed=[LAUNCHER, OLD]))
+        self.assertFalse(self.tv.disabled or self.tv.removals or self.tv.installations)
+        with self.assertRaisesRegex(DeviceError, "изменилось"):
+            self.tv.launcher_state(BOX, "different")
+
+    def test_replace_only_current_launcher_then_rerun(self):
+        self.previous()
+        self.tv.versions["other.home"] = 4
+        self.tv.versions[LAUNCHER] = 8
+        result = self.tv.apply(self.plan, lambda _: None)
+        self.assertEqual(result["removedLauncher"], OLD)
+        self.assertEqual(self.tv.removals, [OLD])
+        self.assertIn("other.home", self.tv.versions)
+        self.assertEqual(self.tv.versions[LAUNCHER], 8)
+        self.assertEqual(self.tv.role, LAUNCHER)
+        self.plan["previousLauncher"] = LAUNCHER
+        self.assertEqual(self.tv.apply(self.plan, lambda _: None)["removedLauncher"], "")
+        self.assertEqual(self.tv.removals, [OLD])
+
+    def test_system_home_is_retained_and_unknown_third_party_home_can_be_replaced(self):
+        self.previous("vendor.home")
+        self.tv.system.add("vendor.home")
+        self.plan["previousRemovable"] = False
+        self.assertFalse(self.tv.launcher_state(BOX, self.tv.serial)["removable"])
+        self.assertFalse(self.tv.apply(self.plan, lambda _: None)["removedLauncher"])
+        self.assertIn("vendor.home", self.tv.versions)
+        self.previous("outside.catalog")
+        self.assertEqual(self.tv.apply(self.plan, lambda _: None)["removedLauncher"], "outside.catalog")
+        self.assertIn("vendor.home", self.tv.versions)
+
+    def test_stale_preview_or_failed_home_never_removes_previous(self):
+        self.previous()
+        self.plan["previousLauncher"] = "unrelated.package"
+        with self.assertRaisesRegex(DeviceError, "изменился"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.plan["previousLauncher"] = OLD
+        self.plan["previousRemovable"] = False
+        with self.assertRaisesRegex(DeviceError, "изменился"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.assertFalse(self.tv.installations)
+        self.plan["previousRemovable"] = True
+        self.tv.fail_home = True
+        with self.assertRaisesRegex(DeviceError, "Домой"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.assertEqual(self.tv.role, OLD)
+        self.assertIn(OLD, self.tv.versions)
+        self.assertFalse(self.tv.removals)
+
+    def test_intercepting_previous_home_and_failed_uninstall_are_retryable(self):
+        self.previous()
+        original_run = self.tv._run
+        def intercept(*args, **kwargs):
+            if "uninstall" in args:
+                return "Failure [DELETE_FAILED_INTERNAL_ERROR]"
+            out = original_run(*args, **kwargs)
+            if args[-1] == "KEYCODE_HOME" and OLD not in self.tv.disabled:
+                self.tv.focus = OLD
+            return out
+        self.tv._run = intercept
+        with self.assertRaisesRegex(DeviceError, "остался установлен"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.assertEqual((self.tv.role, self.tv.focus), (OLD, OLD))
+        self.assertFalse(self.tv.disabled)
+        self.tv._run = original_run
+        self.assertEqual(self.tv.apply(self.plan, lambda _: None)["removedLauncher"], OLD)
+
+    def test_conflicting_third_party_home_evidence_never_selects_an_app_to_remove(self):
+        self.previous()
+        original_run = self.tv._run
+        def conflict(*args, **kwargs):
+            if "resolve-activity" in args and "-p" not in args and self.tv.role == OLD:
+                return "another.home/.Home"
+            return original_run(*args, **kwargs)
+        self.tv._run = conflict
+        info = self.tv.launcher_state(BOX, self.tv.serial)
+        self.assertEqual((info["current"], info["removable"]), ("", False))
+        self.plan.update(previousLauncher="", previousRemovable=False)
+        self.tv.apply(self.plan, lambda _: None)
+        self.assertFalse(self.tv.removals)
+
+    def test_failed_home_after_confirmed_removal_reports_partial_result(self):
+        self.previous()
+        original_run = self.tv._run
+        def delayed_failure(*args, **kwargs):
+            output = original_run(*args, **kwargs)
+            if "uninstall" in args:
+                self.tv.fail_home = True
+            return output
+        self.tv._run = delayed_failure
+        with self.assertRaisesRegex(DeviceError, "удалён.*Домой"):
+            self.tv.apply(self.plan, lambda _: None)
+        self.assertEqual(self.tv.removals, [OLD])
+        self.assertEqual(self.tv.role, LAUNCHER)
 
     def test_discovery_only_adds_advertised_lan_devices(self):
         rows = self.tv.devices()

@@ -129,6 +129,7 @@ h2{font-size:clamp(22px,2.02vw,31px);line-height:1.2;letter-spacing:-.038em;font
 .app-row input:checked+.box-check{background:var(--ink);border-color:var(--ink);color:var(--cream)}
 .app-row input:checked+.box-check .icon{visibility:visible}
 .app-info{flex:1}
+.app-icon{width:32px;height:32px;object-fit:contain;flex:none;border-radius:6px}
 .app-info strong{font-size:15px}
 .app-info small{font-size:12px}
 .summary{margin:0;color:#3e4233}

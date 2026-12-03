@@ -68,6 +68,7 @@
   "apps": [
     {
       "package": "com.alphainventor.filemanager",
+      "icon": "/media/apps/com.alphainventor.filemanager.png",
       "name": "File Manager +",
       "version": "3.8.5",
       "versionCode": 2403085,
@@ -77,6 +78,7 @@
     },
     {
       "package": "ru.vk.store.tv",
+      "icon": "/media/apps/ru.vk.store.tv.png",
       "name": "RuStore TV",
       "version": "1.112.0.3",
       "versionCode": 1112003,
@@ -86,6 +88,7 @@
     },
     {
       "package": "ru.kinopoisk.tv",
+      "icon": "/media/apps/ru.kinopoisk.tv.png",
       "name": "Кинопоиск",
       "version": "2.277.2",
       "versionCode": 1218704,
@@ -95,6 +98,7 @@
     },
     {
       "package": "su.happ.proxyutility",
+      "icon": "/media/apps/su.happ.proxyutility.png",
       "name": "Happ",
       "version": "4.13.0",
       "versionCode": 1773,
@@ -104,6 +108,7 @@
     },
     {
       "package": "free.zona",
+      "icon": "/media/apps/free.zona.png",
       "name": "Zona",
       "version": "3.0.79",
       "versionCode": 1079,
@@ -113,6 +118,7 @@
     },
     {
       "package": "ru.geckolab.aniblast",
+      "icon": "/media/apps/ru.geckolab.aniblast.png",
       "name": "AniBlast",
       "version": "2.2.0",
       "versionCode": 100000056,
@@ -122,6 +128,7 @@
     },
     {
       "package": "com.vk.tv",
+      "icon": "/media/apps/com.vk.tv.png",
       "name": "VK Видео",
       "version": "2.126",
       "versionCode": 70469,

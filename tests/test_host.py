@@ -16,6 +16,9 @@ class FixtureBox:
     def devices(self):
         return []
 
+    def launcher_state(self, device, serial):
+        return {"current": "example.home", "removable": True, "installed": ["example.home"]}
+
     def apply(self, plan, emit):
         emit("Проверка")
         self.started.set()
@@ -64,8 +67,12 @@ class LocalAppTests(unittest.TestCase):
 
     def test_apply_requires_valid_choices_and_runs_once(self):
         auth = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}
-        plan = dict(device="usb", serial="demo", launcher="example.home", apps=[],
+        plan = dict(device="usb", serial="demo", launcher="example.home", previousLauncher="example.home", previousRemovable=True, apps=[],
                     cleanup=True, voice=False, phone=False, animations=True)
+        self.assertEqual(self.request("POST", "/api/launcher-state", plan)[0], 403)
+        status, preview = self.request("POST", "/api/launcher-state", plan, auth)
+        self.assertEqual((status, json.loads(preview)["current"]), (200, "example.home"))
+        self.assertEqual(self.request("POST", "/api/apply", {**plan, "previousLauncher": None}, auth)[0], 400)
         self.assertEqual(self.request("POST", "/api/apply", {**plan, "apps": ["outside"]}, auth)[0], 400)
         status, body = self.request("POST", "/api/apply", plan, auth)
         self.assertEqual(status, 202)

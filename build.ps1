@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$Python = 'python')
+param([string]$Python = 'python',
+      [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist'))
 
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
@@ -12,7 +13,7 @@ try {
         }
     }
     if (-not (Test-Path -LiteralPath 'tools/adb.exe')) { throw 'Missing tools/adb.exe' }
-    $dist = Join-Path $PSScriptRoot 'dist'
+    $dist = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
     $stage = Join-Path $dist 'iptv-toolkit'
     & $Python -m PyInstaller --noconfirm --clean --windowed --onefile --name iptv-toolkit --icon app.ico --add-data 'web;web' --collect-data webview --collect-data pythonnet --distpath $stage app.py
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }

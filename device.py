@@ -34,6 +34,40 @@ class DeviceError(RuntimeError):
     pass
 
 
+def resolved_home(shell, package=None):
+    restrict = ("-p", package) if package else ()
+    output = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0", *HOME_INTENT, *restrict)
+    return next((line for line in output.splitlines() if COMPONENT.fullmatch(line)), "")
+
+
+def packages(shell, *flags):
+    output = shell("pm", "list", "packages", *flags, "--user", "0")
+    result = set(re.findall(rf"^package:({PKG})$", output, re.M))
+    if not flags and "android" not in result:
+        raise DeviceError("Android не подтвердил список установленных приложений.")
+    return result
+
+
+def current_home(shell):
+    resolved = resolved_home(shell)
+    roles = shell("dumpsys", "role")
+    owner = re.search(r"\buser_id=0\b(.*?)(?:\buser_id=\d+\b|\Z)", roles, re.S)
+    holder = re.search(r"name=android\.app\.role\.HOME\s+holders=(" + PKG + r")(?=\s|$)", owner[1]) if owner else None
+    preferred = resolved_home(shell, holder[1]) if holder else ""
+    if holder and not preferred.startswith(holder[1] + "/"):
+        preferred = ""
+    component = preferred or resolved
+    package = component.partition("/")[0]
+    handler = resolved.partition("/")[0]
+    # Firmware can resolve KION even when Android has assigned HOME to the user's launcher.
+    if package in {"android", "com.android.tv.settings", "com.android.settings"} or (
+        preferred and handler not in {"", package, KION, "android"}
+    ):
+        package = ""
+    removable = bool(package and package != KION and package in packages(shell, "-3"))
+    return component, package, removable
+
+
 def local_address(value):
     """Canonical numeric LAN endpoint, also accepting IPv4 without the default port."""
     if not isinstance(value, str):
@@ -140,6 +174,32 @@ class Toolkit:
             raise DeviceError(f"Подключение не удалось. {message[:240]}")
         return f"ADB подключился к {address}."
 
+    def _target(self, device, serial):
+        if not all(isinstance(value, str) and 0 < len(value) <= 255 for value in (device, serial)):
+            raise DeviceError("Выберите приставку повторно.")
+        state, meta = self._transports().get(device, ("", {}))
+        transport = meta.get("transport_id", "")
+        if state != "device" or not transport.isdigit():
+            raise DeviceError("Приставка отключилась или ожидает подтверждения ADB.")
+        if self._identity(transport) != ("DV9135", "DV9135-KRM", serial):
+            raise DeviceError("Устройство изменилось. Обновите список и выберите приставку повторно.")
+
+        # A transport ID belongs to one ADB connection, even if another box later gets the same IP.
+        def shell(*args, timeout=15):
+            return self._run("-t", transport, "shell", *(shlex.quote(arg) for arg in args), timeout=timeout)
+
+        if shell("am", "get-current-user") != "0":
+            raise DeviceError("Переключите Android на профиль владельца.")
+        return transport, shell
+
+    def launcher_state(self, device, serial):
+        _, shell = self._target(device, serial)
+        _, current, removable = current_home(shell)
+        installed = packages(shell)
+        catalog = json.loads((self.assets / "catalog.json").read_text(encoding="utf-8-sig"))
+        return {"current": current, "removable": removable,
+                "installed": [row["package"] for row in catalog["launchers"] if row["package"] in installed]}
+
     def _apk(self, item):
         package = item["package"]
         if not re.fullmatch(PKG, package) or not isinstance(item["versionCode"], int):
@@ -181,19 +241,7 @@ class Toolkit:
         emit("Проверяем файлы выбранных приложений")
         paths = {i["package"]: self._apk(i) for i in selected}
 
-        state, meta = self._transports().get(plan["device"], ("", {}))
-        transport = meta.get("transport_id", "")
-        if state != "device" or not transport.isdigit():
-            raise DeviceError("Приставка отключилась или ожидает подтверждения ADB.")
-        if self._identity(transport) != ("DV9135", "DV9135-KRM", plan["serial"]):
-            raise DeviceError("Устройство изменилось. Обновите список и выберите приставку повторно.")
-
-        # A transport ID belongs to one ADB connection, even if a different box later gets the same IP.
-        def shell(*args, timeout=15):
-            return self._run("-t", transport, "shell", *(shlex.quote(arg) for arg in args), timeout=timeout)
-
-        if shell("am", "get-current-user") != "0":
-            raise DeviceError("Переключите Android на профиль владельца.")
+        transport, shell = self._target(plan["device"], plan["serial"])
         listing = shell("pm", "list", "packages", "--show-versioncode", "--user", "0")
         versions = {pkg: int(code) for pkg, code in re.findall(rf"^package:({PKG})\s+versionCode:(\d+)\s*$", listing, re.M)}
         if "android" not in versions:
@@ -233,11 +281,6 @@ class Toolkit:
                     newly_disabled.append(pkg)
             count += 1
 
-        def home(pkg=None):
-            restrict = ("-p", pkg) if pkg else ()
-            output = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0", *HOME_INTENT, *restrict)
-            return next((line for line in output.splitlines() if COMPONENT.fullmatch(line)), "")
-
         def set_home(component):
             result = shell("cmd", "package", "set-home-activity", "--user", "0", component)
             if "Success" not in result.splitlines():
@@ -258,13 +301,14 @@ class Toolkit:
             return False
 
         pkg = launcher["package"]
-        previous = home()
-        roles = shell("dumpsys", "role")
-        owner = re.search(r"\buser_id=0\b(.*?)(?:\buser_id=\d+\b|\Z)", roles, re.S)
-        role = re.search(r"name=android\.app\.role\.HOME\s+holders=(" + PKG + r")\s", owner[1]) if owner else None
-        previous_role = (home(role.group(1)) if role else "") or previous
+        previous_role, previous, removable = current_home(shell)
+        if "previousLauncher" in plan and (plan["previousLauncher"] != previous
+                                           or plan.get("previousRemovable") is not removable):
+            raise DeviceError("Домашний экран изменился. Вернитесь к выбору лаунчера и проверьте замену.")
+        remove_previous = removable and previous != pkg and plan.get("previousLauncher") == previous
+        old_name = launchers.get(previous, {}).get("name", previous)
         install(launcher)
-        component = home(pkg)
+        component = resolved_home(shell, pkg)
         if not component.startswith(pkg + "/"):
             raise DeviceError(f"{launcher['name']} не объявляет доступный домашний экран для этого профиля.")
         emit(f"Проверяем домашний экран {launcher['name']}")
@@ -272,10 +316,11 @@ class Toolkit:
         if "Status: ok" not in launch.splitlines() or not foreground(pkg):
             raise DeviceError(f"Откройте {launcher['name']} на приставке, завершите его первый запуск и повторите настройку.")
         kion_restore = None
+        old_restore = None
 
         def check_home():
             shell("input", "keyevent", "KEYCODE_HOME")
-            if not home().startswith(pkg + "/") or not foreground(pkg, stable=True):
+            if not resolved_home(shell).startswith(pkg + "/") or not foreground(pkg, stable=True):
                 raise DeviceError("Кнопка «Домой» не открывает выбранный лаунчер. Завершите его первый запуск на телевизоре. "
                                   "Если другой лаунчер перехватывает кнопку, отключите его службу в специальных возможностях.")
 
@@ -289,11 +334,13 @@ class Toolkit:
                         shell("pm", "enable", "--user", "0", other)
                 except DeviceError as rollback_error:
                     errors.append(str(rollback_error))
-            if kion_restore:
+            for package, action in ((KION, kion_restore), (previous, old_restore)):
+                if not action:
+                    continue
                 try:
-                    shell("pm", kion_restore, "--user", "0", KION)
-                    if f"package:{KION}" not in shell("pm", "list", "packages", "-e", "--user", "0", KION).splitlines():
-                        raise DeviceError("KION отключён")
+                    shell("pm", action, "--user", "0", package)
+                    if f"package:{package}" not in shell("pm", "list", "packages", "-e", "--user", "0", package).splitlines():
+                        raise DeviceError(f"Android не включил {package}.")
                 except DeviceError as rollback_error:
                     errors.append(str(rollback_error))
             try:
@@ -310,7 +357,7 @@ class Toolkit:
 
         try:
             set_home(component)
-            resolved = home()
+            resolved = resolved_home(shell)
             if plan["cleanup"] or resolved.startswith(KION + "/"):
                 if KION in versions and f"package:{KION}" not in disabled:
                     emit("Отключаем KION после проверки нового домашнего экрана")
@@ -320,41 +367,74 @@ class Toolkit:
                         raise DeviceError("Не удалось сохранить исходное состояние KION.")
                     kion_restore = "enable" if original[1] == "1" else "default-state"
                 disable(KION)
-            check_home()
+            try:
+                check_home()
+            except DeviceError:
+                if not remove_previous or not (resolved_home(shell).startswith(previous + "/") or foreground(previous)):
+                    raise
+                emit(f"{old_name} перехватывает «Домой». Временно отключаем его и проверяем снова")
+                state_text = shell("dumpsys", "package", previous)
+                enabled = re.search(r"User 0:[^\n]*\benabled=([01])\b", state_text)
+                if not enabled:
+                    raise DeviceError(f"Не удалось сохранить состояние {old_name}.")
+                old_restore = "enable" if enabled[1] == "1" else "default-state"
+                shell("pm", "disable-user", "--user", "0", previous)
+                set_home(component)
+                check_home()
+            targets = list(CLEANUP) if plan["cleanup"] else []
+            if plan["voice"]:
+                targets.append(VOICE)
+            if plan["phone"]:
+                targets.append(PHONE)
+            if targets:
+                emit("Отключаем выбранные фоновые службы")
+            for target in targets:
+                disable(target)
+            if plan["animations"]:
+                emit("Сокращаем длительность анимаций до 0,25×")
+                for key in SCALES:
+                    shell("settings", "put", "global", key, "0.25")
+                    if shell("settings", "get", "global", key) != "0.25":
+                        raise DeviceError(f"Не удалось проверить настройку {key}.")
+            for item in selected[1:]:
+                install(item)
+
+            expected = {p for p in targets if p in versions}
+            if kion_restore or (plan["cleanup"] and KION in versions):
+                expected.add(KION)
+            actual = set(shell("pm", "list", "packages", "-d", "--user", "0").splitlines())
+            if any(f"package:{p}" not in actual for p in expected):
+                raise DeviceError("Android изменил состояние одного из отключённых пакетов. Повторите настройку.")
+            if picks or remove_previous:
+                check_home()
+            if remove_previous:
+                if shell("am", "get-current-user") != "0" or current_home(shell)[1] != pkg:
+                    raise DeviceError("Android изменил профиль или назначение «Домой». Замена прервана.")
+                if previous not in packages(shell, "-3"):
+                    raise DeviceError(f"Android не подтвердил, что {old_name} можно удалить.")
         except DeviceError:
             restore_home()
             raise
 
-        targets = list(CLEANUP) if plan["cleanup"] else []
-        if plan["voice"]:
-            targets.append(VOICE)
-        if plan["phone"]:
-            targets.append(PHONE)
-        if targets:
-            emit("Отключаем выбранные фоновые службы")
-        for target in targets:
-            disable(target)
-        if plan["animations"]:
-            emit("Сокращаем длительность анимаций до 0,25×")
-            for key in SCALES:
-                shell("settings", "put", "global", key, "0.25")
-                if shell("settings", "get", "global", key) != "0.25":
-                    raise DeviceError(f"Не удалось проверить настройку {key}.")
-        for item in selected[1:]:
-            install(item)
-
-        expected = {p for p in targets if p in versions}
-        if kion_restore or (plan["cleanup"] and KION in versions):
-            expected.add(KION)
-        actual = set(shell("pm", "list", "packages", "-d", "--user", "0").splitlines())
-        if any(f"package:{p}" not in actual for p in expected):
-            raise DeviceError("Android изменил состояние одного из отключённых пакетов. Повторите настройку.")
-        if picks:
+        if remove_previous:
+            emit(f"Удаляем прежний лаунчер {old_name} из профиля владельца с сохранением данных")
+            try:
+                reply = shell("pm", "uninstall", "-k", "--user", "0", previous, timeout=90)
+            except DeviceError as exc:
+                reply = str(exc)
+            # A timeout can follow a successful uninstall. Only restore a confirmed installed HOME.
+            try:
+                remaining = packages(shell)
+            except DeviceError as exc:
+                raise DeviceError(f"Не удалось проверить удаление {old_name}. Восстановите подключение и проверьте лаунчеры.") from exc
+            if previous in remaining:
+                restore_home()
+                raise DeviceError(f"Прежний лаунчер {old_name} остался установлен. Android: {reply[:220]}")
+            emit(f"Прежний лаунчер удалён: {old_name}")
             try:
                 check_home()
-            except DeviceError:
-                restore_home()
-                raise
+            except DeviceError as exc:
+                raise DeviceError(f"{old_name} удалён. Не удалось повторно подтвердить «Домой»: {exc}") from exc
         emit("Проверка завершена")
         return {"launcher": launcher["name"], "apps": len(picks), "disabled": count,
-                "animations": plan["animations"]}
+                "animations": plan["animations"], "removedLauncher": old_name if remove_previous else ""}

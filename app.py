@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from device import Toolkit
+from device import PKG, Toolkit
 
 
 class ActiveRun:
@@ -30,6 +30,10 @@ class ActiveRun:
                 raise ValueError("Выберите приставку и лаунчер.")
         if plan["launcher"] not in self.launchers:
             raise ValueError("Выберите лаунчер из комплекта.")
+        previous = plan.get("previousLauncher")
+        if (not isinstance(previous, str) or len(previous) > 255 or (previous and not re.fullmatch(PKG, previous))
+                or type(plan.get("previousRemovable")) is not bool):
+            raise ValueError("Вернитесь к выбору лаунчера и проверьте текущий домашний экран.")
         apps = plan.get("apps")
         if not isinstance(apps, list) or not all(isinstance(p, str) and p in self.apps for p in apps):
             raise ValueError("Проверьте выбранные приложения.")
@@ -169,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(address, str) or len(address) > 255:
                     raise ValueError("Укажите локальный адрес приставки.")
                 return self._json({"message": self.server.toolkit.connect(address)})
+            if path == "/api/launcher-state":
+                return self._json(self.server.toolkit.launcher_state(data.get("device"), data.get("serial")))
             if path == "/api/apply":
                 return self._json({"id": self.server.runs.start(data)}, 202)
             self._json({"error": "Команда не найдена."}, 404)
