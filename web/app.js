@@ -57,7 +57,8 @@ function modelOptions() {return isDV8235()?[...options,operatorOption]:options;}
 const appDescriptions = {
   "com.alphainventor.filemanager":"Файлы и накопители", "ru.vk.store.tv":"Магазин приложений", "ru.kinopoisk.tv":"Фильмы и сериалы",
   "su.happ.proxyutility":"Сетевой клиент", "free.zona":"Видеокаталог", "ru.geckolab.aniblast":"Аниме", "com.vk.tv":"Видео",
-  "tv.okko.androidtv":"Онлайн-кинотеатр", "ru.yourok.torrserve":"Клиент для подключения к серверу TorrServe"
+  "tv.okko.androidtv":"Онлайн-кинотеатр", "ru.yourok.torrserve":"Клиент для подключения к серверу TorrServe",
+  "top.rootu.lampa":"Каталог фильмов и сериалов для ТВ"
 };
 let scanId = 0, launcherRequest=0, jobTimer, galleryLauncher=null, galleryIndex=0;
 let checkingJob=false, workspaceReady=false, phoneTimer, phoneBusy=false;

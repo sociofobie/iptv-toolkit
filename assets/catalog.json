@@ -133,6 +133,17 @@
       "size": 11984650
     },
     {
+      "package": "top.rootu.lampa",
+      "icon": "/media/apps/top.rootu.lampa.png",
+      "name": "Lampa",
+      "version": "1.13.5",
+      "versionCode": 581,
+      "defaultSelected": false,
+      "file": "apks/top.rootu.lampa.apk",
+      "sha256": "4d53f2038cb99dc7a05f346e943dd6ec7cedd25e42b878ce383cb4e31d6c24c8",
+      "size": 11741704
+    },
+    {
       "package": "su.happ.proxyutility",
       "icon": "/media/apps/su.happ.proxyutility.png",
       "name": "Happ",
