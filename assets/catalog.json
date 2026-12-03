@@ -100,8 +100,37 @@
       "package": "tv.okko.androidtv",
       "icon": "/media/apps/tv.okko.androidtv.png",
       "name": "Okko",
-      "source": "store",
-      "storeUrl": "https://www.rustore.ru/catalog/app/tv.okko.androidtv"
+      "version": "3.199.0",
+      "versionCode": 2009439,
+      "defaultSelected": false,
+      "file": "apks/tv.okko.androidtv.apk",
+      "sha256": "df32505058c8abbcc88c09cde547651485f0caccf910094da8eed60c56ceff5d",
+      "size": 90883435,
+      "splits": [
+        {
+          "splitName": "config.armeabi_v7a",
+          "file": "apks/tv.okko.androidtv.split_config.armeabi_v7a.apk",
+          "sha256": "34bd942c9ba2c8953691b98d4c907e745d8c17398e8a287663ea6cee6cef1d7a",
+          "size": 45524
+        },
+        {
+          "splitName": "config.xhdpi",
+          "file": "apks/tv.okko.androidtv.split_config.xhdpi.apk",
+          "sha256": "f9d9bf5f6a0d185df45c97dbd3554c35e883cfc8697c13d0429eb88e01530664",
+          "size": 442742
+        }
+      ]
+    },
+    {
+      "package": "ru.yourok.torrserve",
+      "icon": "/media/apps/ru.yourok.torrserve.png",
+      "name": "TorrServe",
+      "version": "MatriX.145.Client",
+      "versionCode": 145,
+      "defaultSelected": false,
+      "file": "apks/ru.yourok.torrserve.apk",
+      "sha256": "776d8da843b062251604cb8d5a49f33c869f443f91884e42af8bcc04e7cc29a5",
+      "size": 11984650
     },
     {
       "package": "su.happ.proxyutility",

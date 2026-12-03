@@ -14,7 +14,6 @@ from pathlib import Path
 KION = "ru.mts.mtstv"
 PROJECTIVY = "com.spocky.projengmenu"
 OKKO = "tv.okko.androidtv"
-RUSTORE = "ru.vk.store.tv"
 OEM_TOOLS = ("com.dcw.oemserviceclient", "ru.smart_itech.oem")
 SETUP_EXTRAS = (
     "com.google.android.tv.setup.customizationsample", "com.ref.hookendchecker",
@@ -80,60 +79,6 @@ def packages(shell, *flags):
     if not flags and "android" not in result:
         raise DeviceError("Android не подтвердил список установленных приложений.")
     return result
-
-
-def install_okko_from_store(shell, prepare_store, emit, on_setup):
-    def listed(package, *flags):
-        output = shell("pm", "list", "packages", *flags, "--user", "0", package)
-        return f"package:{package}" in output.splitlines()
-
-    def resolve(package, *intent):
-        output = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0", *intent, "-p", package)
-        return any(COMPONENT.fullmatch(line) and line.startswith(package + "/") for line in output.splitlines())
-
-    def okko_ready():
-        return listed(OKKO, "-e") and resolve(OKKO, "-a", "android.intent.action.MAIN",
-                                              "-c", "android.intent.category.LEANBACK_LAUNCHER")
-
-    if listed(OKKO):
-        if not listed(OKKO, "-e"):
-            emit("Включаем установленный Okko")
-            shell("pm", "enable", "--user", "0", OKKO)
-        if not okko_ready():
-            raise DeviceError("Okko уже установлен, но Android не подтвердил доступный экран приложения для ТВ.")
-        emit("Okko уже установлен и доступен на телевизоре")
-        return
-
-    prepare_store()
-    view = ("-a", "android.intent.action.VIEW", "-d", f"market://details?id={OKKO}")
-    if not listed(RUSTORE, "-e") or not resolve(RUSTORE, *view):
-        raise DeviceError("RuStore TV недоступен или не открывает карточки приложений. Обновите магазин на приставке и повторите установку Okko.")
-    try:
-        opened = shell("am", "start", "-W", "--user", "0", *view, "-p", RUSTORE, timeout=45)
-    except DeviceError as exc:
-        raise DeviceError(f"Не удалось открыть карточку Okko в RuStore TV. {exc}") from exc
-    if "Status: ok" not in opened.splitlines():
-        raise DeviceError("Не удалось открыть карточку Okko в RuStore TV. Откройте магазин на приставке и проверьте его первый запуск.")
-
-    message = ("На телевизоре откройте карточку Okko в RuStore TV и нажмите «Установить». "
-               "Если Android запросит разрешение на установку для RuStore TV, подтвердите его. Мастер продолжит автоматически.")
-    emit(message)
-    if on_setup:
-        on_setup(message)
-    deadline = time.monotonic() + SETUP_TIMEOUT
-    try:
-        while time.monotonic() < deadline:
-            if shell("am", "get-current-user") != "0":
-                raise DeviceError("Вернитесь в профиль владельца приставки и повторите установку Okko.")
-            if okko_ready():
-                emit("Установка Okko подтверждена. Приложение доступно на телевизоре")
-                return
-            time.sleep(2)
-        raise DeviceError("За пять минут Android не подтвердил установку и доступность Okko на ТВ. "
-                          "Проверьте интернет на приставке, завершите установку в RuStore TV и повторите запуск мастера.")
-    finally:
-        if on_setup:
-            on_setup(None)
 
 
 def current_home(shell):
@@ -292,20 +237,33 @@ class Toolkit:
             available.append(PROJECTIVY)
         return {"current": current, "removable": removable, "installed": available}
 
-    def _apk(self, item):
+    def _apks(self, item):
         package = item["package"]
-        if not re.fullmatch(PKG, package) or not isinstance(item["versionCode"], int):
+        splits = item.get("splits", [])
+        if (not re.fullmatch(PKG, package) or not isinstance(item.get("versionCode"), int)
+                or not isinstance(splits, list)):
             raise DeviceError("В комплекте повреждён каталог приложений.")
-        path = (self.assets / item["file"]).resolve()
-        if not path.is_relative_to(self.assets) or not path.is_file():
-            raise DeviceError(f"Файл {item['name']} отсутствует. Распакуйте комплект полностью.")
-        digest = hashlib.sha256()
-        with path.open("rb") as file:
-            for block in iter(lambda: file.read(1024 * 1024), b""):
-                digest.update(block)
-        if digest.hexdigest() != item["sha256"].lower():
-            raise DeviceError(f"Контрольная сумма {item['name']} не совпала. Распакуйте исходный комплект.")
-        return str(path)
+        paths = []
+        split_names = set()
+        for part in (item, *splits):
+            if not isinstance(part, dict) or not isinstance(part.get("file"), str) or not isinstance(part.get("sha256"), str):
+                raise DeviceError(f"В каталоге отсутствуют данные APK для {item['name']}.")
+            if part is not item:
+                split = part.get("splitName")
+                if not isinstance(split, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", split) or split in split_names:
+                    raise DeviceError(f"В каталоге повреждён список частей APK для {item['name']}.")
+                split_names.add(split)
+            path = (self.assets / part["file"]).resolve()
+            if not path.is_relative_to(self.assets) or not path.is_file() or path in paths:
+                raise DeviceError(f"Проверьте файл {item['name']} ({path.name}). Распакуйте комплект полностью.")
+            digest = hashlib.sha256()
+            with path.open("rb") as file:
+                for block in iter(lambda: file.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != part["sha256"].lower():
+                raise DeviceError(f"Контрольная сумма {item['name']} ({path.name}) не совпала. Распакуйте исходный комплект.")
+            paths.append(path)
+        return [str(path) for path in paths]
 
     def apply(self, plan: dict, emit, on_setup=None):
         if not self.lock.acquire(blocking=False):
@@ -330,14 +288,12 @@ class Toolkit:
         if plan["launcher"] not in launchers or any(p not in apps for p in picks):
             raise DeviceError("Выбранного приложения нет в комплекте.")
         launcher = launchers[plan["launcher"]]
-        store_okko = OKKO in picks and apps[OKKO].get("source") == "store"
-        bundled = [p for p in picks if not (store_okko and p == OKKO)]
-        selected = [apps[p] for p in bundled]
+        selected = [apps[p] for p in picks]
         if launcher["package"] != PROJECTIVY:
             selected.insert(0, launcher)
         if selected:
             emit("Проверяем файлы выбранных приложений")
-        paths = {i["package"]: self._apk(i) for i in selected}
+        paths = {i["package"]: self._apks(i) for i in selected}
 
         model = plan.get("model", "DV9135")
         operator_tools = plan.get("operatorTools", False)
@@ -354,8 +310,6 @@ class Toolkit:
         if "android" not in versions:
             raise DeviceError("Диспетчер пакетов Android ещё не готов.")
         disabled = set(shell("pm", "list", "packages", "-d", "--user", "0").splitlines())
-        if store_okko and OKKO not in versions and RUSTORE not in versions and RUSTORE not in paths:
-            paths[RUSTORE] = self._apk(apps[RUSTORE])
 
         def numeric_version(value):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value):
@@ -382,18 +336,32 @@ class Toolkit:
                     kept = f"{name}: сохраняем установленную версию {reported[1]} (в комплекте {item['version']})"
             if needs_install:
                 emit(f"Устанавливаем {name}")
-                result = self._run("-t", transport, "install", "-r", "--user", "0", paths[pkg], timeout=240)
+                command = "install-multiple" if item.get("splits") else "install"
+                result = self._run("-t", transport, command, "-r", "--user", "0", *paths[pkg], timeout=240)
                 if "Success" not in result.splitlines():
                     raise DeviceError(f"{name}: {result[-300:]}")
                 check = shell("pm", "list", "packages", "--show-versioncode", "--user", "0", pkg)
                 if f"package:{pkg} versionCode:{code}" not in check.splitlines():
                     raise DeviceError(f"Не удалось подтвердить установку {name}.")
+                if item.get("splits"):
+                    output = shell("pm", "path", "--user", "0", pkg)
+                    installed = {line.rsplit("/", 1)[-1] for line in output.splitlines() if line.startswith("package:/")}
+                    required = {"base.apk", *(f"split_{part['splitName']}.apk" for part in item["splits"])}
+                    missing = required - installed
+                    if missing:
+                        raise DeviceError(f"Android не подтвердил части {name}: {', '.join(sorted(missing))}.")
             else:
                 emit(kept)
             if f"package:{pkg}" in disabled:
                 shell("pm", "enable", "--user", "0", pkg)
                 if f"package:{pkg}" not in shell("pm", "list", "packages", "-e", "--user", "0", pkg).splitlines():
                     raise DeviceError(f"Не удалось включить {name}.")
+            if pkg == OKKO:
+                output = shell("cmd", "package", "query-activities", "--components", "--user", "0",
+                               "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LEANBACK_LAUNCHER",
+                               "-p", pkg)
+                if not any(COMPONENT.fullmatch(line) and line.startswith(pkg + "/") for line in output.splitlines()):
+                    raise DeviceError(f"Android не подтвердил доступный экран {name} для Android TV.")
 
         count = 0
         newly_disabled = []
@@ -598,24 +566,8 @@ class Toolkit:
                     shell("settings", "put", "global", key, "0.25")
                     if shell("settings", "get", "global", key) != "0.25":
                         raise DeviceError(f"Не удалось проверить настройку {key}.")
-            for package in bundled:
+            for package in picks:
                 install(apps[package])
-            if store_okko:
-                verify_owner()
-
-                def prepare_store():
-                    if RUSTORE in bundled:
-                        return
-                    if RUSTORE not in versions:
-                        emit("Для установки Okko добавляем RuStore TV из комплекта")
-                        if RUSTORE not in paths:
-                            paths[RUSTORE] = self._apk(apps[RUSTORE])
-                        install(apps[RUSTORE])
-                    elif f"package:{RUSTORE}" in disabled:
-                        emit("Включаем RuStore TV для установки Okko")
-                        shell("pm", "enable", "--user", "0", RUSTORE)
-
-                install_okko_from_store(shell, prepare_store, emit, on_setup)
 
             expected = {p for p in targets if p in versions}
             if kion_restore or (plan["cleanup"] and KION in versions):

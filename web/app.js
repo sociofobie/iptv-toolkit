@@ -56,7 +56,8 @@ function isDV8235() {return state.device?.model==="DV8235";}
 function modelOptions() {return isDV8235()?[...options,operatorOption]:options;}
 const appDescriptions = {
   "com.alphainventor.filemanager":"Файлы и накопители", "ru.vk.store.tv":"Магазин приложений", "ru.kinopoisk.tv":"Фильмы и сериалы",
-  "su.happ.proxyutility":"Сетевой клиент", "free.zona":"Видеокаталог", "ru.geckolab.aniblast":"Аниме", "com.vk.tv":"Видео", "tv.okko.androidtv":"Фильмы и сериалы"
+  "su.happ.proxyutility":"Сетевой клиент", "free.zona":"Видеокаталог", "ru.geckolab.aniblast":"Аниме", "com.vk.tv":"Видео",
+  "tv.okko.androidtv":"Онлайн-кинотеатр", "ru.yourok.torrserve":"Клиент для подключения к серверу TorrServe"
 };
 let scanId = 0, launcherRequest=0, jobTimer, galleryLauncher=null, galleryIndex=0;
 let checkingJob=false, workspaceReady=false, phoneTimer, phoneBusy=false;
@@ -213,14 +214,17 @@ function launcherEffect() {
 function apps() {
   if (!state.catalog) return catalogFailure();
   return `<div class="panel-heading"><h2>Выберите приложения</h2><button class="text-action" type="button" data-action="toggle-apps">${state.apps.size===state.catalog.apps.length?"Снять выбор":"Выбрать все"}</button></div>
-    <div class="app-list">${state.catalog.apps.map(x=>{
-      const store=x.source==="store";
-      const description=store?"Через RuStore TV · если магазина нет, мастер установит его. В карточке на телевизоре нажмите «Установить».":appDescriptions[x.package]||"";
-      return `<label class="app-row"><input type="checkbox" name="app" value="${esc(x.package)}" ${state.apps.has(x.package)?"checked":""}><span class="box-check">${icon("check")}</span>${x.icon?.startsWith("/media/apps/")?`<img class="app-icon" src="${esc(x.icon)}" alt="" width="32" height="32">`:""}<span class="app-info"><strong>${esc(x.name)}${store?` <span class="store-source">Из магазина на ТВ</span>`:""}</strong><small>${esc(description)}</small></span>${store?"":`<span class="app-version">${esc(x.version)}</span>`}</label>`;
-    }).join("")}</div>`;
+    <div class="app-list">${state.catalog.apps.map(app=>`
+      <label class="app-row">
+        <input type="checkbox" name="app" value="${esc(app.package)}" ${state.apps.has(app.package)?"checked":""}>
+        <span class="box-check">${icon("check")}</span>
+        ${app.icon?.startsWith("/media/apps/")?`<img class="app-icon" src="${esc(app.icon)}" alt="" width="32" height="32">`:""}
+        <span class="app-info"><strong>${esc(app.name)}</strong><small>${esc(appDescriptions[app.package]||"")}</small></span>
+        <span class="app-version">${esc(app.version)}</span>
+      </label>`).join("")}</div>`;
 }
 function defaultApps() {
-  return new Set((state.catalog?.apps||[]).filter(app=>app.source!=="store").map(app=>app.package));
+  return new Set((state.catalog?.apps||[]).filter(app=>app.defaultSelected!==false).map(app=>app.package));
 }
 function catalogFailure() {
   return `<div class="empty-state"><strong>Каталог недоступен</strong><p>${esc(state.catalogError || "Загружаем файлы комплекта…")}</p>${button("catalog","Загрузить каталог")}</div>`;
@@ -235,7 +239,7 @@ function logPanel() {
     <div class="lead-copy"><h1 id="page-title" tabindex="-1">${done?"Приставка готова":failed?"Настройка прервана":"Идёт настройка"}</h1>
     <p>${done?"Выбранные настройки применены. Домашний экран готов к работе.":failed?"Откройте журнал, чтобы увидеть, на каком действии остановился мастер.":"Оставьте приставку подключённой до конца установки."}</p></div></div>
     <div class="work final-work"><div class="panel-heading"><h2>${done?"Результат настройки":"Ход настройки"}</h2></div>
-    ${state.mode==="running" && state.setupPrompt?`<section class="setup-prompt" role="status"><h3>${/okko|окко/i.test(state.setupPrompt)?"Подтвердите установку на телевизоре":"Завершите настройку на телевизоре"}</h3><p>${esc(state.setupPrompt)}</p><p>Мастер продолжит автоматически.</p></section>`:""}
+    ${state.mode==="running" && state.setupPrompt?`<section class="setup-prompt" role="status"><h3>Завершите настройку на телевизоре</h3><p>${esc(state.setupPrompt)}</p></section>`:""}
     ${state.mode==="running"&&state.setupPrompt&&last===state.setupPrompt?"":`<div class="job-status">${icon(done?"check":failed?"info":"plug")}<strong>${esc(failed?state.error:done?"Настройка завершена":last||"Подготавливаем установку…")}</strong></div>`}
     ${state.pollError?`<p class="error-line" role="alert">${esc(state.pollError)}</p>`:""}
     ${done?summary():""}

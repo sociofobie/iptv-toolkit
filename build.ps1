@@ -7,10 +7,14 @@ Push-Location $PSScriptRoot
 try {
     $catalog = Get-Content -Raw -Encoding UTF8 'assets/catalog.json' | ConvertFrom-Json
     foreach ($item in (@($catalog.launchers) + @($catalog.apps) + @($catalog.oemClient))) {
-        if ($item.source -eq 'store' -and $item.package -eq 'tv.okko.androidtv') { continue }
-        $path = Join-Path 'assets' $item.file
-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $item.sha256) {
-            throw "APK checksum mismatch: $path"
+        $parts = @($item)
+        if ($item.splits) { $parts += $item.splits }
+        foreach ($part in $parts) {
+            $path = Join-Path 'assets' $part.file
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing APK: $path" }
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $part.sha256) {
+                throw "APK checksum mismatch: $path"
+            }
         }
     }
     if (-not (Test-Path -LiteralPath 'tools/adb.exe')) { throw 'Missing tools/adb.exe' }
