@@ -24,11 +24,9 @@ function cached(key, value) {
   } catch { /* The current session also works without storage. */ }
 }
 const desktop=["localhost","127.0.0.1","[::1]"].includes(location.hostname);
-const fragment=new URLSearchParams(location.hash.slice(1));
-const ticket=desktop?"":fragment.get("pair");
-let token=(desktop?fragment.get("token"):"")||cached("iptv-token")||"";
-if (token) cached("iptv-token", token);
-if(fragment.has("token")||fragment.has("pair"))history.replaceState(null,"",location.pathname+location.search);
+const desktopToken=desktop?(new URLSearchParams(location.hash.slice(1)).get("token")||cached("iptv-token")||""):"";
+cached("iptv-token",desktopToken||null);
+if(location.hash && location.hash!=="#main")history.replaceState(null,"",location.pathname+location.search);
 $("#phone-open").hidden=!desktop;
 const state = {
   step:0, reached:0, devices:[], device:null, catalog:null, launcher:"", launcherInfo:null, launcherError:"", apps:new Set(),
@@ -61,10 +59,9 @@ const appDescriptions = {
   "top.rootu.lampa":"Каталог фильмов и сериалов для ТВ"
 };
 let scanId = 0, launcherRequest=0, jobTimer, galleryLauncher=null, galleryIndex=0;
-let checkingJob=false, workspaceReady=false, phoneTimer, phoneBusy=false;
+let checkingJob=false, workspaceReady=false, phoneBusy=false;
 async function api(url, data, asBlob=false) {
-  const pairing=url==="/api/phone/pair", requestToken=token;
-  const headers = pairing?{}:{"X-Toolkit-Token":requestToken};
+  const headers=desktop?{"X-Toolkit-Token":desktopToken}:{};
   if (data !== undefined) headers["Content-Type"]="application/json";
   let res;
   try{res=await fetch(url,{method:data === undefined?"GET":"POST",headers,body:data === undefined?undefined:JSON.stringify(data),cache:"no-store"});}
@@ -73,12 +70,7 @@ async function api(url, data, asBlob=false) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     let message=json.error || `Ошибка запроса (${res.status}).`;
-    if(!pairing && (res.status===403 || res.status===401)){
-      message=desktop?"Откройте iptv-toolkit.exe ещё раз для доступа к этой сессии.":"Доступ с телефона завершён. Откройте на ПК новый код подключения.";
-      if(!desktop && token && token===requestToken){
-        token="";cached("iptv-token",null);workspaceReady=false;clearTimeout(jobTimer);showPairing(message);
-      }
-    }
+    if(desktop && (res.status===403 || res.status===401))message="Откройте iptv-toolkit.exe ещё раз для доступа к этой сессии.";
     const error=new Error(message);error.status=res.status;throw error;
   }
   return json;
@@ -261,30 +253,26 @@ function phoneBusyState(busy) {
   phoneBusy=busy;
   for(const id of ["#phone-refresh","#phone-stop","#phone-address"])$(id).disabled=busy;
 }
-function clearPhoneCode() {
-  clearTimeout(phoneTimer);$("#phone-details").hidden=true;$("#phone-qr").replaceChildren();
-  $("#phone-code").textContent="";$("#phone-url").textContent="";$("#phone-expiry").textContent="";
+function clearPhoneLink() {
+  $("#phone-details").hidden=true;$("#phone-qr").replaceChildren();$("#phone-url").textContent="";
 }
 async function startPhone(address) {
   if(!desktop || phoneBusy)return;
-  clearPhoneCode();phoneBusyState(true);
+  clearPhoneLink();phoneBusyState(true);
   $("#phone-status").textContent="Открываем доступ в локальной сети…";
   try{
     const data=await api("/api/phone/start",address?{address}:{});
     const url=new URL(data.url);
-    if(url.protocol!=="http:" || !/^\d{8}$/.test(data.code) || !data.qr?.startsWith("data:image/png;base64,") || !(data.expiresIn>0))throw new Error("Не удалось получить код для подключения.");
+    if(url.protocol!=="http:" || !data.qr?.startsWith("data:image/png;base64,"))throw new Error("Не удалось получить ссылку для подключения.");
     const addresses=Array.isArray(data.addresses)?data.addresses:[];
     $("#phone-network").hidden=addresses.length<2;
     $("#phone-address").replaceChildren(...addresses.map(value=>new Option(value,value,false,value===(data.address||url.hostname))));
     const qr=new Image();qr.alt="QR-код для подключения к мастеру";qr.src=data.qr;
     $("#phone-qr").replaceChildren(qr);$("#phone-url").textContent=url.origin+"/";
-    $("#phone-code").textContent=String(data.code).replace(/(\d{4})(\d{4})/,"$1 $2");
-    const expires=new Date(Date.now()+data.expiresIn*1000);
-    $("#phone-expiry").textContent="Действует до "+expires.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});
     $("#phone-details").hidden=false;$("#phone-status").textContent="";
-    $("#phone-refresh span:last-child").textContent="Обновить код";
-    phoneTimer=setTimeout(()=>{clearPhoneCode();$("#phone-status").textContent="Срок действия кода истёк. Обновите код для нового подключения.";},data.expiresIn*1000);
+    $("#phone-refresh span:last-child").textContent="Обновить ссылку";
   }catch(e){
+    $("#phone-network").hidden=true;
     $("#phone-status").textContent=e.message+" Проверьте подключение ПК к локальной сети и повторите попытку.";
     $("#phone-refresh span:last-child").textContent="Повторить";
   }finally{phoneBusyState(false);}
@@ -293,30 +281,11 @@ async function stopPhone() {
   if(!desktop || phoneBusy)return;
   phoneBusyState(true);
   try{
-    await api("/api/phone/stop",{});clearPhoneCode();$("#phone-network").hidden=true;
+    await api("/api/phone/stop",{});clearPhoneLink();$("#phone-network").hidden=true;
     $("#phone-status").textContent="Доступ с телефона отключён.";
     $("#phone-refresh span:last-child").textContent="Включить доступ";
     phoneBusyState(false);$("#phone-stop").disabled=true;
   }catch(e){$("#phone-status").textContent=e.message;phoneBusyState(false);}
-}
-function showPairing(message="") {
-  for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
-  $("#main").hidden=true;$("#pairing").hidden=false;
-  $("#guide-open").hidden=true;$(".device-status").hidden=true;
-  $("#pair-status").textContent=message;
-}
-async function pairPhone(payload) {
-  const field=$("#pair-code"), submit=$("#pair-form button");
-  if(desktop || submit.disabled)return;
-  field.disabled=submit.disabled=true;
-  $("#pair-status").textContent="Подключаемся к компьютеру…";
-  try{
-    const data=await api("/api/phone/pair",payload);
-    if(typeof data.token!=="string"||!data.token)throw new Error("Компьютер не подтвердил подключение.");
-    token=data.token;cached("iptv-token",token);
-    field.value="";await openWorkspace();
-  }catch(e){showPairing(e.message+" Получите актуальный код на компьютере.");}
-  finally{field.disabled=submit.disabled=false;if(!$("#pairing").hidden)field.focus();}
 }
 function updateDiscovery() {
   topStatus();
@@ -452,12 +421,6 @@ $("#phone-open").addEventListener("click",()=>{
 $("#phone-refresh").addEventListener("click",()=>startPhone($("#phone-network").hidden?undefined:$("#phone-address").value));
 $("#phone-address").addEventListener("change",()=>startPhone($("#phone-address").value));
 $("#phone-stop").addEventListener("click",stopPhone);
-$("#pair-form").addEventListener("submit",event=>{
-  event.preventDefault();
-  const field=$("#pair-code"), code=field.value.replace(/[\s-]/g,"");
-  if(!/^\d{8}$/.test(code)){$("#pair-status").textContent="Введите восемь цифр из приложения на компьютере.";field.focus();return;}
-  pairPhone({code});
-});
 $("#guide").addEventListener("click",e=>{if(e.target===$("#guide")){const rect=$("#guide").getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)$("#guide").close();}});
 document.addEventListener("click",e=>{
   const el=e.target.closest("button");if(!el||el.disabled)return;
@@ -510,30 +473,26 @@ function restoreJob(job) {
   render();pollJob();return true;
 }
 async function findActiveJob() {
-  if(checkingJob || !token)return false;
+  if(checkingJob)return false;
   checkingJob=true;
   try{
     const active=await api("/api/active-job");
-    if(!token || !active.id || !active.plan || state.mode==="submitting" || (state.mode==="running" && state.job===active.id))return false;
+    if(!active.id || !active.plan || state.mode==="submitting" || (state.mode==="running" && state.job===active.id))return false;
     const {device,model,serial,launcher,apps,cleanup,animations,voice,phone,operatorTools}=active.plan;
     return restoreJob({id:active.id,device:{id:device,model,serial,compatible:true,state:"device"},launcher,apps,options:{cleanup,animations,voice,phone},operatorTools});
   }catch{return false;}
   finally{checkingJob=false;}
 }
 async function openWorkspace() {
-  $("#pairing").hidden=true;$("#main").hidden=false;$("#guide-open").hidden=false;$(".device-status").hidden=false;
   render();
-  if(!await findActiveJob() && (desktop||token)){
+  if(!await findActiveJob()){
     let restored=false;
     try {restored=restoreJob(JSON.parse(cached("iptv-job")||"null"));}catch{cached("iptv-job",null);}
     if(!restored)scan();
   }
-  if(desktop||token){workspaceReady=true;loadCatalog();}
+  workspaceReady=true;loadCatalog();
 }
-if(!desktop && (ticket || !token)){
-  showPairing();
-  if(ticket)pairPhone({ticket});
-}else openWorkspace();
+openWorkspace();
 setInterval(()=>{
   if(!document.hidden && workspaceReady && state.mode==="edit"){findActiveJob();scan();}
 },4500);

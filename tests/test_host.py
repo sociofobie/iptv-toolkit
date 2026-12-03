@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import segno
+
 from app import LocalApp
 
 
@@ -68,53 +70,54 @@ class LocalAppTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/%2e%2e/assets/catalog.json")[0], 404)
         self.assertEqual(self.request("GET", "/files/OEMClient.apk"), (200, b"fixture"))
 
-    def test_phone_pairing_is_one_use_and_desktop_controls_stay_local(self):
-        auth = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}
-        json_headers = {"Content-Type": "application/json"}
+    def test_lan_opens_directly_and_stops_from_desktop(self):
+        desktop = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}
+        mobile = {"Content-Type": "application/json"}
+        self.assertIsNone(self.server.phone.listener)
         with patch("phone.local_interfaces", return_value=["127.0.0.1"]), patch("phone.PhoneServer.verify_request", return_value=True):
-            self.assertEqual(self.request("POST", "/api/phone/start", {}, json_headers)[0], 403)
-            self.assertEqual(self.request("POST", "/api/phone/start", {"address": "8.8.8.8"}, auth)[0], 400)
-            status, body = self.request("POST", "/api/phone/start", {}, auth)
+            self.assertEqual(self.request("POST", "/api/phone/start", {}, mobile)[0], 403)
+            self.assertEqual(self.request("POST", "/api/phone/start", {"address": "8.8.8.8"}, desktop)[0], 400)
+            status, body = self.request("POST", "/api/phone/start", {}, desktop)
+            self.assertEqual(status, 200)
             offer = json.loads(body)
-            self.assertEqual(status, 200)
-            self.assertTrue(offer["qr"].startswith("data:image/png;base64,"))
-            port = self.server.phone.listener.server_port
-            self.assertEqual(self.request("GET", "/", port=port)[0], 200)
-            self.assertEqual(self.request("GET", "/files/OEMClient.apk", port=port)[0], 403)
-            self.assertEqual(self.request("GET", "/api/devices", headers=auth, port=port)[0], 403)
-            code = {"code": offer["code"]}
-            self.assertEqual(self.request("POST", "/api/phone/pair", code, json_headers)[0], 403)
-            self.assertEqual(self.request("POST", "/api/phone/pair", code, {**json_headers, "Origin": "https://example.org"}, port)[0], 403)
-            status, token = self.request("POST", "/api/phone/pair", code, json_headers, port)
-            self.assertEqual(status, 200)
-            mobile = {**json_headers, "X-Toolkit-Token": json.loads(token)["token"]}
-            self.assertEqual(self.request("POST", "/api/phone/pair", code, json_headers, port)[0], 400)
-            self.assertEqual(self.request("GET", "/api/catalog", headers=mobile, port=port)[0], 200)
-            self.assertEqual(self.request("GET", "/files/OEMClient.apk", headers=mobile, port=port), (200, b"fixture"))
-            self.assertEqual(self.request("GET", "/api/devices", headers=mobile)[0], 403)
-            self.assertEqual(self.request("POST", "/api/phone/start", {}, mobile, port)[0], 403)
-            self.assertEqual(self.request("POST", "/api/phone/stop", {}, mobile, port)[0], 403)
-            self.request("POST", "/api/phone/start", {}, auth)
-            qr = {"ticket": self.server.phone.ticket}
-            status, _ = self.request("POST", "/api/phone/pair", qr, json_headers, port)
-            self.assertEqual(status, 200)
-            self.assertEqual(self.request("GET", "/api/catalog", headers=mobile, port=port)[0], 403)
-            self.assertEqual(self.request("POST", "/api/phone/stop", {}, auth)[0], 200)
-            self.assertIsNone(self.server.phone.listener)
-
-    def test_phone_code_expires_and_failed_attempts_require_new_code(self):
-        with patch("phone.local_interfaces", return_value=["127.0.0.1"]):
-            offer = self.server.phone.start()
             listener = self.server.phone.listener
-            for _ in range(8):
-                with self.assertRaises(ValueError):
-                    self.server.phone.pair(listener, {"code": "invalid"})
-            with self.assertRaisesRegex(ValueError, "новый"):
-                self.server.phone.pair(listener, {"code": offer["code"]})
-            offer = self.server.phone.start()
-            with patch("phone.time.monotonic", return_value=self.server.phone.deadline):
-                with self.assertRaisesRegex(ValueError, "новый"):
-                    self.server.phone.pair(listener, {"code": offer["code"]})
+            port = listener.server_port
+            self.assertEqual(offer["url"], listener.origin + "/")
+            self.assertEqual(set(offer), {"address", "addresses", "url", "qr"})
+            self.assertEqual(offer["qr"], segno.make_qr(offer["url"]).png_data_uri(scale=5))
+            self.assertEqual(self.request("GET", "/", port=port)[0], 200)
+            self.assertEqual(self.request("GET", "/api/catalog", port=port)[0], 200)
+            self.assertEqual(self.request("GET", "/api/devices", port=port)[0], 200)
+            self.assertEqual(self.request("GET", "/files/OEMClient.apk", port=port), (200, b"fixture"))
+            status, preview = self.request("POST", "/api/launcher-state", {"device": "usb", "serial": "demo"}, mobile, port)
+            self.assertEqual((status, json.loads(preview)["current"]), (200, "example.home"))
+            plan = dict(device="usb", serial="demo", model="DV8235", launcher="example.home",
+                        previousLauncher="example.home", previousRemovable=True, apps=[],
+                        cleanup=False, voice=False, phone=False, animations=False)
+            status, body = self.request("POST", "/api/apply", plan, mobile, port)
+            self.assertEqual(status, 202)
+            self.assertTrue(self.box.started.wait(1))
+            active = json.loads(self.request("GET", "/api/active-job", port=port)[1])
+            self.assertEqual(active["id"], json.loads(body)["id"])
+            self.assertEqual(self.request("POST", "/api/phone/stop", {}, mobile, port)[0], 403)
+            self.assertEqual(self.request("POST", "/api/phone/start", {}, mobile, port)[0], 403)
+            renewed = json.loads(self.request("POST", "/api/phone/start", {}, desktop)[1])
+            self.assertEqual(renewed["url"], offer["url"])
+            self.assertEqual(self.request("POST", "/api/phone/stop", {}, desktop)[0], 200)
+            self.assertIsNone(self.server.phone.listener)
+            with self.assertRaises(OSError):
+                self.request("GET", "/api/catalog", port=port)
+
+    def test_other_websites_cannot_call_the_lan_api(self):
+        with patch("phone.local_interfaces", return_value=["127.0.0.1"]), patch("phone.PhoneServer.verify_request", return_value=True):
+            self.server.phone.start()
+            port = self.server.phone.listener.server_port
+            self.assertEqual(self.request("GET", "/api/devices", headers={"Host": "invalid.local"}, port=port)[0], 403)
+            for headers in ({"Origin": "https://example.org"}, {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}):
+                self.assertEqual(self.request("GET", "/api/catalog", headers=headers, port=port)[0], 403)
+                self.assertEqual(self.request("POST", "/api/apply", {}, {"Content-Type": "application/json", **headers}, port)[0], 403)
+            self.assertEqual(self.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"}, port=port)[0], 200)
+            self.assertEqual(self.request("POST", "/api/apply", {}, {"Content-Type": "text/plain"}, port)[0], 400)
 
     def test_apply_requires_valid_choices_and_runs_once(self):
         auth = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}

@@ -1,11 +1,8 @@
-"""Opt-in local listener and single-use pairing for the phone wizard."""
+"""Opt-in LAN access to the browser wizard."""
 
-import hmac
 import ipaddress
-import secrets
 import socket
 import threading
-import time
 from http.server import ThreadingHTTPServer
 from socketserver import TCPServer
 
@@ -13,7 +10,6 @@ import segno
 
 
 LAN_RANGES = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")))
-PAIR_SECONDS = 600
 
 
 def is_lan(address):
@@ -69,16 +65,13 @@ class PhoneAccess:
         self.handler = handler
         self.lock = threading.Lock()
         self.listener = None
-        self.code = self.ticket = self.token = ""
-        self.deadline = 0
-        self.attempts = 0
 
     def _close(self):
-        self.code = self.ticket = self.token = ""
-        if self.listener is not None:
-            self.listener.shutdown()
-            self.listener.server_close()
+        listener = self.listener
+        if listener is not None:
             self.listener = None
+            listener.shutdown()
+            listener.server_close()
 
     def stop(self):
         with self.lock:
@@ -97,30 +90,6 @@ class PhoneAccess:
                 self._close()
                 self.listener = PhoneServer(self.desktop, address, self.handler)
                 threading.Thread(target=self.listener.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
-            self.code = f"{secrets.randbelow(100_000_000):08d}"
-            self.ticket = secrets.token_urlsafe(24)
-            self.deadline = time.monotonic() + PAIR_SECONDS
-            self.attempts = 0
             url = self.listener.origin + "/"
-            qr = segno.make_qr(url + "#pair=" + self.ticket).png_data_uri(scale=5)
-            return dict(url=url, address=address, addresses=addresses, code=self.code, qr=qr, expiresIn=PAIR_SECONDS)
-
-    def pair(self, listener, data):
-        with self.lock:
-            if (listener is not self.listener or not self.code or self.attempts >= 8
-                    or time.monotonic() >= self.deadline):
-                raise ValueError("Откройте новый QR-код на компьютере.")
-            self.attempts += 1
-            code, ticket = data.get("code"), data.get("ticket")
-            correct_code = isinstance(code, str) and hmac.compare_digest(code.encode(), self.code.encode())
-            correct_ticket = isinstance(ticket, str) and hmac.compare_digest(ticket.encode(), self.ticket.encode())
-            if not (correct_code or correct_ticket):
-                raise ValueError("Код не подошёл. Сверьте его с кодом в окне на компьютере.")
-            self.ticket = self.code = ""
-            self.token = secrets.token_urlsafe(32)
-            return self.token
-
-    def authorized(self, listener, token):
-        with self.lock:
-            return (listener is self.listener and bool(self.token)
-                    and hmac.compare_digest(self.token.encode(), token.encode()))
+            qr = segno.make_qr(url).png_data_uri(scale=5)
+            return dict(url=url, address=address, addresses=addresses, qr=qr)

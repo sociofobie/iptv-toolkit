@@ -129,24 +129,24 @@ class Handler(BaseHTTPRequestHandler):
     def _allowed(self, api):
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin", self.server.origin)
-        if host != self.server.origin.removeprefix("http://") or origin != self.server.origin:
+        if (host != self.server.origin.removeprefix("http://") or origin != self.server.origin
+                or (api and self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"))):
             self._json({"error": "Откройте мастер по адресу, который показан на ПК."}, 403)
             return False
-        token = self.headers.get("X-Toolkit-Token", "")
-        if api:
-            if self.server is self.desktop:
-                authorized = hmac.compare_digest(token.encode(), self.desktop.token.encode())
-            else:
-                authorized = self.desktop.phone.authorized(self.server, token)
-            if not authorized:
-                self._json({"error": "Подключитесь к мастеру заново."}, 403)
+        if self.server is self.desktop:
+            token = self.headers.get("X-Toolkit-Token", "")
+            if api and not hmac.compare_digest(token.encode(), self.desktop.token.encode()):
+                self._json({"error": "Откройте мастер из программы на ПК."}, 403)
                 return False
+        elif self.server is not self.desktop.phone.listener:
+            self._json({"error": "Сетевой доступ выключен на ПК."}, 403)
+            return False
         return True
 
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
-        needs_session = path.startswith("/api/") or (path == "/files/OEMClient.apk" and self.server is not self.desktop)
-        if not self._allowed(needs_session):
+        protected = path.startswith("/api/") or (path == "/files/OEMClient.apk" and self.server is not self.desktop)
+        if not self._allowed(protected):
             return
         if path == "/api/catalog":
             return self._json(self.desktop.catalog)
@@ -191,10 +191,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if not self._allowed(path != "/api/phone/pair"):
+        if not self._allowed(True):
             return
-        if ((path == "/api/phone/pair" and self.server is self.desktop)
-                or (path in ("/api/phone/start", "/api/phone/stop") and self.server is not self.desktop)):
+        if path in ("/api/phone/start", "/api/phone/stop") and self.server is not self.desktop:
             return self._json({"error": "Проверьте, где открыт мастер подключения."}, 403)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -208,8 +207,6 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/phone/stop":
                 self.desktop.phone.stop()
                 return self._json({"stopped": True})
-            if path == "/api/phone/pair":
-                return self._json({"token": self.desktop.phone.pair(self.server, data)})
             if path == "/api/connect":
                 address = data.get("address")
                 if not isinstance(address, str) or len(address) > 255:

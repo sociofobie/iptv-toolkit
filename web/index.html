@@ -19,21 +19,6 @@
         <button id="guide-open" class="guide-button" type="button"><span data-icon="book"></span>Инструкция</button>
       </div>
     </header>
-    <section id="pairing" class="workspace pairing" aria-labelledby="pair-title" hidden>
-      <div class="lead">
-        <div class="lead-copy"><h1 id="pair-title">Подключение к компьютеру</h1><p>Телефон управляет мастером через этот компьютер. Подключите их к одной локальной сети и оставьте приложение открытым на ПК.</p></div>
-      </div>
-      <div class="work">
-        <h2>Одноразовый код</h2>
-        <p class="phone-description">В приложении на компьютере нажмите «Открыть на телефоне». Введите код из этого окна.</p>
-        <form id="pair-form">
-          <label for="pair-code">Код с экрана компьютера</label>
-          <input id="pair-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" maxlength="11" required aria-describedby="pair-status" placeholder="0000 0000">
-          <p id="pair-status" role="status" class="inline-status"></p>
-          <button class="primary" type="submit">Подключиться <span data-icon="arrow"></span></button>
-        </form>
-      </div>
-    </section>
     <main id="main" tabindex="-1">
       <nav class="step-nav" aria-label="Этапы настройки"><ol id="step-list"></ol></nav>
       <section id="workspace" class="workspace" aria-label="Мастер настройки"></section>
@@ -43,24 +28,20 @@
   <dialog id="phone-dialog" aria-labelledby="phone-title">
     <div class="dialog-head"><span class="dialog-symbol" data-icon="phone"></span><button type="button" class="icon-button" data-action="close-phone" aria-label="Закрыть подключение телефона"><span data-icon="close"></span></button></div>
     <h2 id="phone-title">Открыть на телефоне</h2>
-    <p class="phone-description">Подключите телефон к Wi-Fi роутера, к которому подключён компьютер. Наведите камеру телефона на QR-код.</p>
+    <p class="phone-description">Подключите телефон к домашней сети Wi-Fi. Наведите камеру на QR-код или откройте ссылку в браузере телефона.</p>
     <label id="phone-network" hidden>Адрес ПК в сети телефона <select id="phone-address"></select></label>
     <div id="phone-details" class="phone-details" hidden>
       <div id="phone-qr"></div>
       <div class="phone-manual">
-        <h3>Ввести вручную</h3>
-        <p>Откройте в браузере телефона</p>
+        <h3>Ссылка на мастер</h3>
         <code id="phone-url"></code>
-        <p>Одноразовый код</p>
-        <strong id="phone-code"></strong>
-        <small id="phone-expiry"></small>
       </div>
     </div>
     <p id="phone-status" class="inline-status" role="status"></p>
-    <p class="phone-description">При работе с телефона оставьте ПК включённым и iptv-toolkit запущенным. Чтобы завершить доступ, нажмите «Отключить доступ».</p>
+    <p class="phone-description">Пока доступ включён, любой в домашней сети может управлять мастером по этой ссылке. Оставьте приложение открытым на ПК.</p>
     <div class="phone-actions">
       <button type="button" class="text-action" id="phone-stop" disabled>Отключить доступ</button>
-      <button type="button" class="secondary" id="phone-refresh"><span data-icon="refresh"></span><span>Обновить код</span></button>
+      <button type="button" class="secondary" id="phone-refresh"><span data-icon="refresh"></span><span>Обновить ссылку</span></button>
     </div>
   </dialog>
   <dialog id="guide" aria-labelledby="guide-title">

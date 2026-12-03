@@ -171,17 +171,9 @@ dialog::backdrop{background:rgba(22,24,17,.73)}
 #phone-network{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 #phone-network select{font:inherit;color:var(--ink);background:var(--paper);border:1px solid #aaad96;padding:7px 10px;border-radius:6px;min-height:37px}
 .phone-manual h3{margin:0 0 12px;font-size:16px;font-weight:550}
-.phone-manual p,.phone-manual small{font-size:12px;color:var(--muted);margin:10px 0 2px}
-.phone-manual small{display:block;font-variant-numeric:tabular-nums}
 #phone-url{overflow-wrap:anywhere;font:13px/1.45 Consolas,monospace}
-#phone-code{font-variant-numeric:tabular-nums;letter-spacing:.035em;font-weight:550;font-size:clamp(20px,3vw,27px);white-space:nowrap}
 .phone-actions{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:18px}
 .phone-actions button:disabled{opacity:.55}
-.pairing{margin-top:24px;min-height:360px}.pairing .lead{justify-content:center}.pairing .work{justify-content:center}
-#pair-form{display:grid;justify-items:start;gap:6px}
-#pair-form label{font-size:13px;color:var(--muted)}
-#pair-code{width:min(230px,100%);border:1px solid #aaad96;border-radius:6px;background:#fffef3;color:var(--ink);padding:9px 12px;font-size:23px;letter-spacing:.08em;font-variant-numeric:tabular-nums}
-#pair-form .primary{margin-top:10px}
 .setup-prompt{margin:0 0 22px;padding:14px 16px;border-inline-start:4px solid var(--orange);background:var(--cream)}
 .setup-prompt h3{margin:0;font-size:17px;font-weight:550}
 .setup-prompt p{font-size:14px;line-height:1.48;margin:6px 0 0;overflow-wrap:anywhere}
@@ -239,7 +231,6 @@ dialog::backdrop{background:rgba(22,24,17,.73)}
 @media(max-width:470px){
   .topbar:has(#phone-open:not([hidden])){height:auto;flex-wrap:wrap;padding:13px 0;gap:10px}
   .phone-details{gap:14px;grid-template-columns: minmax(105px,.8fr) minmax(0,1.2fr)}
-  .pairing{margin-top:14px}
   .shell{padding:0 11px}.step-nav ol{display:flex;align-items:center;justify-content:space-between}.step-nav li:not(:last-child)::after{display:none}.step-nav li:not(.active) button>span:nth-child(2){position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}.step-nav button{gap:5px}
   .lead,.work{padding:21px}.lead{grid-template-columns:1fr}.equipment{display:none}.lead-copy h1{text-wrap:initial}.lead-copy p{font-size:13px}
   .panel-actions{padding-top:16px}.launcher-card{min-height:117px}.guide-steps li{gap:9px}dialog{padding:20px}
