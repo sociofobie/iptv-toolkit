@@ -25,7 +25,7 @@ a{color:inherit}
 [data-icon]{display:inline-flex}
 #main:focus,#page-title:focus{outline:none}
 .step-nav{margin:25px 0 23px;color:#c2c4ac}
-.step-nav ol{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(4,1fr)}
+.step-nav ol{list-style:none;padding:0;margin:0;display:grid;grid-auto-columns:1fr;grid-auto-flow:column}
 .step-nav li{position:relative;min-width:0}
 .step-nav li:not(:last-child)::after{content:"";position:absolute;top:50%;left:0;right:13px;border-top:1px solid #515344}
 .step-nav button{position:relative;z-index:1;display:inline-flex;align-items:center;gap:10px;padding:4px 14px 4px 0;background:var(--dark);border:0;color:inherit;font-size:14px;min-height:42px}
@@ -129,6 +129,28 @@ h2{font-size:clamp(22px,2.02vw,31px);line-height:1.2;letter-spacing:-.038em;font
 .panel-note{display:flex;align-items:flex-start;gap:8px;color:var(--muted);margin:17px 0 23px}
 .panel-note .icon{width:16px;height:16px;margin-top:1px}
 .app-row{padding:10px 0;gap:12px}
+.scenario-choice,.player-choice{border:0;padding:0;margin:0 0 24px}
+.scenario-choice legend,.player-choice legend{padding:0;font-weight:550;margin-bottom:8px}
+.scenario-choice label,.player-choice label{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer}
+.scenario-choice input,.player-choice input{width:18px;height:18px;flex:none;accent-color:var(--ink)}
+.scenario-choice{border-bottom:1px solid var(--line);padding-bottom:18px}
+.lampa-setup{background:var(--cream);border-radius:10px;margin-bottom:24px}
+.lampa-setup summary{display:grid;grid-template-columns:44px minmax(0,1fr) 20px;align-items:center;gap:12px;padding:14px;cursor:pointer;list-style:none;border-radius:inherit}
+.lampa-setup summary::-webkit-details-marker{display:none}
+.lampa-setup summary img{border-radius:8px;object-fit:contain}
+.lampa-title strong,.lampa-title small{display:block}
+.lampa-title strong{font-size:18px;line-height:1.2;font-weight:550;letter-spacing:-.02em}
+.lampa-title small{margin-top:4px;color:var(--muted);font-size:13px;line-height:1.4}
+.lampa-setup[open] summary>.icon{transform:rotate(180deg)}
+.lampa-options{border-top:1px solid var(--line);padding:0 16px 16px}
+@media(hover:hover){.lampa-setup summary:hover{background:#e5e7d2}}
+.secondary:disabled{background:#dcdecc;color:#686b5c;border-color:transparent;cursor:default}
+.lampa-setup p,.player-choice small{font-size:14px;color:var(--muted)}
+.player-choice{margin-bottom:14px}
+.player-choice label{align-items:flex-start;padding:7px 0}
+.player-choice input{margin-top:3px}
+.player-choice small{display:block;line-height:1.45;margin-top:3px}
+.lampa-setup .option-hint{margin:8px 0 0}
 .box-check{display:grid;place-items:center;width:20px;height:20px;flex:none;border:1px solid #92977c;border-radius:4px}
 .box-check .icon{width:14px;height:14px;visibility:hidden}
 .app-row input:checked+.box-check{background:var(--ink);border-color:var(--ink);color:var(--cream)}
@@ -146,6 +168,9 @@ h2{font-size:clamp(22px,2.02vw,31px);line-height:1.2;letter-spacing:-.038em;font
 .summary dd .summary-note{font-family:inherit;font-weight:400}
 .footer{margin:22px 0 30px;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#a5a890}
 .footer>span{gap:8px}
+.update-link{padding:8px 4px;min-height:44px;background:transparent;border:0;color:#d4d7bc;text-decoration:underline;text-underline-offset:3px;font-size:12px}
+.footer{gap:12px;flex-wrap:wrap}
+.footer>span{flex-wrap:wrap}
 .footer i{font-style:normal;color:#686d59}
 .footer-brand{height:11px;width:17px;border-top:2px solid #969a7c;border-bottom:2px solid #969a7c;transform:skew(-22deg)}
 dialog{width:min(536px,calc(100% - 32px));max-height:85dvh;margin:auto;padding:28px 32px 25px;border:1px solid #caceb4;border-radius:15px;background:var(--paper);color:var(--ink);overflow:auto;scrollbar-color:#989c80 var(--paper)}
@@ -237,3 +262,8 @@ dialog::backdrop{background:rgba(22,24,17,.73)}
   .app-version{font-size:11px}.form-line{align-items:stretch;flex-wrap:wrap}.form-line input{min-width:145px}.device-row{gap:10px;padding:12px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@media(max-width:360px){
+  .lampa-setup summary{grid-template-columns:36px minmax(0,1fr) 16px;gap:8px;padding:12px}
+  .lampa-setup summary img{width:36px;height:36px}
+  .lampa-setup summary>.icon{width:16px}
+}

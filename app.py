@@ -1,20 +1,25 @@
 """Local Windows window and loopback transport for the Android TV setup wizard."""
 
 import ctypes
+import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from device import PKG, PROJECTIVY, Toolkit
+from device import PKG, PROJECTIVY, Toolkit, local_address, scenario_plan
+from discovery import LanDiscovery
 from phone import PhoneAccess
+from updater import Updater, installed, launch_release
 
 
 class ActiveRun:
@@ -24,15 +29,18 @@ class ActiveRun:
         self.apps = {item["package"] for item in catalog["apps"]}
         self.lock = threading.Lock()
         self.job = {}
+        self.restarting = False
 
     def start(self, plan):
-        for field in ("device", "serial", "model", "launcher"):
+        plan = scenario_plan(plan)
+        with_home = plan.get("scenario", "initial") in ("initial", "launcher")
+        for field in ("device", "serial", "model"):
             if not isinstance(plan.get(field), str) or not 0 < len(plan[field]) <= 255:
-                raise ValueError("Выберите приставку и лаунчер.")
-        if plan["launcher"] not in self.launchers:
+                raise ValueError("Выберите приставку.")
+        if with_home and (not isinstance(plan.get("launcher"), str) or plan["launcher"] not in self.launchers):
             raise ValueError("Выберите лаунчер из списка для этой приставки.")
         previous = plan.get("previousLauncher")
-        if (not isinstance(previous, str) or len(previous) > 255 or (previous and not re.fullmatch(PKG, previous))
+        if with_home and (not isinstance(previous, str) or len(previous) > 255 or (previous and not re.fullmatch(PKG, previous))
                 or type(plan.get("previousRemovable")) is not bool):
             raise ValueError("Вернитесь к выбору лаунчера и проверьте текущий домашний экран.")
         apps = plan.get("apps")
@@ -45,12 +53,14 @@ class ActiveRun:
         if type(plan.get("operatorTools", False)) is not bool or (plan.get("operatorTools") and plan["model"] != "DV8235"):
             raise ValueError("Проверьте параметры служб МТС для выбранной модели.")
         with self.lock:
+            if self.restarting:
+                raise ValueError("Мастер перезапускается для обновления.")
             if self.job.get("status") == "running":
                 raise ValueError("Дождитесь завершения текущей настройки.")
             job_id = secrets.token_hex(12)
             self.job = dict(id=job_id, status="running", messages=[], setupPrompt=None, result=None, error=None)
             self.plan = {key: plan[key] for key in ("device", "serial", "model", "launcher", "apps",
-                         "cleanup", "voice", "phone", "animations", "operatorTools") if key in plan}
+                         "cleanup", "voice", "phone", "animations", "operatorTools", "scenario", "player") if key in plan}
         threading.Thread(target=self._apply, args=(plan,), daemon=False).start()
         return job_id
 
@@ -82,8 +92,9 @@ class ActiveRun:
 
 
 class LocalApp(ThreadingHTTPServer):
-    def __init__(self, root, web, toolkit):
+    def __init__(self, root, web, toolkit, discovery=None, updater=None):
         self.root, self.web, self.toolkit = root, web.resolve(), toolkit
+        self.discovery, self.updater, self.close_window = discovery, updater, None
         self.catalog = json.loads((root / "assets/catalog.json").read_text(encoding="utf-8-sig"))
         self.runs = ActiveRun(toolkit, self.catalog)
         self.token = secrets.token_urlsafe(32)
@@ -95,6 +106,10 @@ class LocalApp(ThreadingHTTPServer):
     def server_close(self):
         self.phone.stop()
         super().server_close()
+
+    def service_actions(self):
+        if self.updater:
+            self.updater.check()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -152,11 +167,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.desktop.catalog)
         if path == "/api/devices":
             try:
-                return self._json({"devices": self.desktop.toolkit.devices()})
+                devices = self.desktop.toolkit.devices()
+                if self.desktop.discovery and not self.desktop.runs.active():
+                    return self._json(self.desktop.discovery.snapshot(devices, urlsplit(self.path).query == "refresh=1"))
+                return self._json({"devices": devices})
             except Exception as exc:
                 return self._json({"error": str(exc)}, 503)
         if path == "/api/active-job":
             return self._json(self.desktop.runs.active())
+        if path == "/api/update":
+            if self.server is not self.desktop:
+                return self._json({"error": "Обновление доступно в приложении на ПК."}, 403)
+            if not self.desktop.updater:
+                return self._json({"phase": "disabled"})
+            return self._json(self.desktop.updater.snapshot())
         if path.startswith("/api/jobs/"):
             job = self.desktop.runs.snapshot()
             if job.get("id") != path.removeprefix("/api/jobs/"):
@@ -193,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if not self._allowed(True):
             return
-        if path in ("/api/phone/start", "/api/phone/stop") and self.server is not self.desktop:
+        if (path.startswith("/api/update/") or path in ("/api/phone/start", "/api/phone/stop")) and self.server is not self.desktop:
             return self._json({"error": "Проверьте, где открыт мастер подключения."}, 403)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -202,6 +226,25 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Некорректный запрос.")
+            if path in ("/api/update/check", "/api/update/restart"):
+                updater = self.desktop.updater
+                if not updater:
+                    raise ValueError("Запустите собранный мастер для Windows.")
+                if path == "/api/update/restart":
+                    runs = self.desktop.runs
+                    with runs.lock:
+                        if runs.job.get("status") == "running":
+                            raise ValueError("Дождитесь завершения настройки приставки.")
+                        newer = installed(updater.cache)
+                        if runs.restarting or updater.snapshot()["phase"] != "ready" or not newer:
+                            raise ValueError("Нет готового обновления.")
+                        launch_release(newer)
+                        runs.restarting = True
+                    self._json({"restarting": True})
+                    self.desktop.close_window()
+                    return
+                updater.check(force=True)
+                return self._json(updater.snapshot())
             if path == "/api/phone/start":
                 return self._json(self.desktop.phone.start(data.get("address")))
             if path == "/api/phone/stop":
@@ -211,7 +254,10 @@ class Handler(BaseHTTPRequestHandler):
                 address = data.get("address")
                 if not isinstance(address, str) or len(address) > 255:
                     raise ValueError("Укажите локальный адрес приставки.")
-                return self._json({"message": self.desktop.toolkit.connect(address)})
+                address = local_address(address)
+                return self._json({"message": self.desktop.toolkit.connect(address), "address": address})
+            if path == "/api/pair":
+                return self._json({"message": self.desktop.toolkit.pair(data.get("address"), data.get("code"))})
             if path == "/api/launcher-state":
                 return self._json(self.desktop.toolkit.launcher_state(data.get("device"), data.get("serial")))
             if path == "/api/apply":
@@ -223,14 +269,44 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(exc)}, 500)
 
 
+def persistent_adb(tools, cache):
+    # The ADB server outlives the one-file executable's temporary directory.
+    with (tools / "adb.exe").open("rb") as source:
+        revision = hashlib.file_digest(source, "sha256").hexdigest()
+    destination = cache / revision
+    if not destination.is_dir():
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            staging = Path(tmp) / "tools"
+            shutil.copytree(tools, staging)
+            try:
+                staging.rename(destination)
+            except FileExistsError:
+                if not destination.is_dir():
+                    raise
+    return destination / "adb.exe"
+
+
 def main():
     import webview
 
     root = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
-    static = Path(getattr(sys, "_MEIPASS", root)) / "web"
-    if not (root / "tools/adb.exe").is_file() or not (root / "assets/catalog.json").is_file():
-        raise RuntimeError("Распакуйте ZIP целиком. Рядом с программой нужны папки assets и tools.")
-    with LocalApp(root, static, Toolkit(root)) as server:
+    resources = Path(getattr(sys, "_MEIPASS", root))
+    cache = Path(os.environ["LOCALAPPDATA"]) / "iptv-toolkit"
+    portable_assets = Path(os.environ.get("IPTV_TOOLKIT_PORTABLE_ASSETS", root / "assets"))
+    toolkit = Toolkit(resources, portable_assets)
+    updater = None
+    if getattr(sys, "frozen", False):
+        updater = Updater(cache / "releases")
+        newer = installed(updater.cache)
+        if newer and newer != root:
+            try:
+                launch_release(newer)
+                return
+            except OSError:
+                pass  # Keep the original portable app usable if Windows rejects the new executable.
+        toolkit.adb = persistent_adb(resources / "tools", cache / "platform-tools")
+    with LocalApp(resources, resources / "web", toolkit, LanDiscovery(), updater) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         webview.settings["ALLOW_DOWNLOADS"] = True
         window = webview.create_window("iptv-toolkit", f"{server.origin}/#token={server.token}",
@@ -245,6 +321,7 @@ def main():
             return True
 
         window.events.closing += allow_close
+        server.close_window = window.destroy
         try:
             webview.start(gui="edgechromium")
         finally:

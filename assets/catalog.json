@@ -67,6 +67,17 @@
   ],
   "apps": [
     {
+      "package": "com.brouken.player",
+      "icon": "/media/apps/com.brouken.player.png",
+      "name": "Just Player",
+      "version": "0.220",
+      "versionCode": 220,
+      "defaultSelected": false,
+      "file": "apks/com.brouken.player.apk",
+      "sha256": "fbcfa69f7e9887cb17f3e372f16f60be228003167901b2c2ad22c32ead416430",
+      "size": 45141534
+    },
+    {
       "package": "com.alphainventor.filemanager",
       "icon": "/media/apps/com.alphainventor.filemanager.png",
       "name": "File Manager +",
@@ -95,6 +106,17 @@
       "file": "apks/ru.kinopoisk.tv.apk",
       "sha256": "83bc986f8bd2e083d4a9252a9c46d5277e8a05ff687cb4d14673f70d14eca0bf",
       "size": 77805154
+    },
+    {
+      "package": "ru.mts.mtstw2",
+      "icon": "/media/apps/ru.mts.mtstw2.webp",
+      "name": "KION",
+      "version": "1.1.166.103.5",
+      "versionCode": 2025032005,
+      "defaultSelected": false,
+      "file": "apks/ru.mts.mtstw2.apk",
+      "sha256": "f1d31931f58bd854a549f93176177e540af00f750bcde48fcac8ef0fb03d5125",
+      "size": 49890664
     },
     {
       "package": "tv.okko.androidtv",

@@ -4,7 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import segno
 
@@ -88,6 +88,9 @@ class LocalAppTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/", port=port)[0], 200)
             self.assertEqual(self.request("GET", "/api/catalog", port=port)[0], 200)
             self.assertEqual(self.request("GET", "/api/devices", port=port)[0], 200)
+            self.assertEqual(self.request("GET", "/api/update", port=port)[0], 403)
+            for action in ("access", "check", "restart"):
+                self.assertEqual(self.request("POST", "/api/update/" + action, {}, mobile, port)[0], 403)
             self.assertEqual(self.request("GET", "/files/OEMClient.apk", port=port), (200, b"fixture"))
             status, preview = self.request("POST", "/api/launcher-state", {"device": "usb", "serial": "demo"}, mobile, port)
             self.assertEqual((status, json.loads(preview)["current"]), (200, "example.home"))
@@ -118,6 +121,32 @@ class LocalAppTests(unittest.TestCase):
                 self.assertEqual(self.request("POST", "/api/apply", {}, {"Content-Type": "application/json", **headers}, port)[0], 403)
             self.assertEqual(self.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"}, port=port)[0], 200)
             self.assertEqual(self.request("POST", "/api/apply", {}, {"Content-Type": "text/plain"}, port)[0], 400)
+
+    def test_update_restart_waits_for_box_and_blocks_new_jobs(self):
+        headers = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}
+        self.server.updater = Mock()
+        self.server.updater.snapshot.return_value = {"phase": "ready"}
+        self.server.close_window = Mock()
+        with patch("app.installed", return_value=Path("example")), patch("app.launch_release") as launch:
+            self.server.runs.job = {"status": "running"}
+            self.assertEqual(self.request("POST", "/api/update/restart", {}, headers)[0], 400)
+            launch.assert_not_called()
+            self.server.runs.job = {"status": "done"}
+            self.assertEqual(self.request("POST", "/api/update/restart", {}, headers)[0], 200)
+            launch.assert_called_once()
+            self.assertTrue(self.server.runs.restarting)
+
+    def test_lampa_job_resumes_with_selected_player_and_exact_bundle(self):
+        auth = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}
+        apps = ["top.rootu.lampa", "ru.yourok.torrserve"]
+        self.server.runs.apps.update(apps)
+        plan = dict(scenario="lampa", player="vimu", device="usb", model="DV8235", serial="demo")
+        status, _ = self.request("POST", "/api/apply", plan, auth)
+        self.assertEqual(status, 202)
+        self.assertTrue(self.box.started.wait(1))
+        active = json.loads(self.request("GET", "/api/active-job", headers=auth)[1])["plan"]
+        self.assertEqual((active["scenario"], active["player"], active["apps"]), ("lampa", "vimu", apps))
+        self.assertNotIn("launcher", active)
 
     def test_apply_requires_valid_choices_and_runs_once(self):
         auth = {"X-Toolkit-Token": self.server.token, "Content-Type": "application/json"}

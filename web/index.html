@@ -23,8 +23,21 @@
       <nav class="step-nav" aria-label="Этапы настройки"><ol id="step-list"></ol></nav>
       <section id="workspace" class="workspace" aria-label="Мастер настройки"></section>
     </main>
-    <footer class="footer"><span><span class="footer-brand" aria-hidden="true"></span> iptv-toolkit</span><span>DV8235 <i>/</i> DV9135</span></footer>
+    <footer class="footer"><span><span class="footer-brand" aria-hidden="true"></span> iptv-toolkit <button type="button" class="update-link" id="update-open" hidden>Обновления</button></span><span>DV8235 <i>/</i> DV9135</span></footer>
   </div>
+  <dialog id="pair-dialog" aria-labelledby="pair-title">
+    <h2 id="pair-title">Сопряжение с приставкой</h2>
+    <form id="pair-form"><label for="pair-code">Шестизначный код с экрана ТВ</label>
+      <div class="form-line"><input id="pair-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required><button class="secondary" type="submit">Подтвердить</button></div>
+    </form><p id="pair-status" role="status"></p><button id="pair-close" type="button" class="text-action">Закрыть</button>
+  </dialog>
+  <dialog id="update-dialog" aria-labelledby="update-title">
+    <div class="dialog-head"><span class="dialog-symbol" data-icon="download"></span><button type="button" id="update-close" class="icon-button" aria-label="Закрыть обновления"><span data-icon="close"></span></button></div>
+    <h2 id="update-title">Обновления мастера</h2>
+    <p id="update-status" role="status"></p>
+    <button class="secondary" type="button" id="update-check">Проверить сейчас</button>
+    <button class="primary" type="button" id="update-restart" hidden>Перезапустить и обновить</button>
+  </dialog>
   <dialog id="phone-dialog" aria-labelledby="phone-title">
     <div class="dialog-head"><span class="dialog-symbol" data-icon="phone"></span><button type="button" class="icon-button" data-action="close-phone" aria-label="Закрыть подключение телефона"><span data-icon="close"></span></button></div>
     <h2 id="phone-title">Открыть на телефоне</h2>

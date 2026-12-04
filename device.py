@@ -6,9 +6,13 @@ import json
 import re
 import shlex
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
+
+from apk_store import resolve_apk
+from lampa import JUST, LAMPA, TORRSERVE, configure_lampa, resolve_player
 
 
 KION = "ru.mts.mtstv"
@@ -47,6 +51,37 @@ class DeviceError(RuntimeError):
 
 class HomeIntercepted(DeviceError):
     pass
+
+
+def scenario_plan(plan):
+    if not isinstance(plan, dict):
+        raise DeviceError("Проверьте выбранный сценарий.")
+    scenario = plan.get("scenario", "initial")
+    if scenario not in ("initial", "launcher", "apps", "lampa"):
+        raise DeviceError("Выберите сценарий настройки.")
+    if scenario == "initial":
+        return plan
+    plan = dict(plan)
+    if any(plan.get(k, False) is not False for k in ("cleanup", "voice", "phone", "animations", "operatorTools")):
+        raise DeviceError("Оптимизация доступна в сценарии начальной установки.")
+    plan.update(cleanup=False, voice=False, phone=False, animations=False)
+    if scenario == "launcher":
+        if plan.get("apps", []) != []:
+            raise DeviceError("Для установки приложений выберите соответствующий сценарий.")
+        plan["apps"] = []
+    else:
+        if any(plan.get(k) for k in ("launcher", "previousLauncher", "previousRemovable")):
+            raise DeviceError("Для замены домашнего экрана выберите смену лаунчера.")
+        if scenario == "apps" and not plan.get("apps"):
+            raise DeviceError("Выберите хотя бы одно приложение.")
+        if scenario == "lampa":
+            if plan.get("player") not in ("just", "vimu"):
+                raise DeviceError("Выберите плеер для Lampa.")
+            bundle = [LAMPA, TORRSERVE] + ([JUST] if plan["player"] == "just" else [])
+            if plan.get("apps", bundle) != bundle:
+                raise DeviceError("Состав комплекта Lampa изменился. Откройте каталог снова.")
+            plan["apps"] = bundle
+    return plan
 
 
 def full_component(value):
@@ -113,7 +148,7 @@ def local_address(value):
         host, _, port = address.partition(":")
     try:
         ip = ipaddress.ip_address(host)
-        if port and not re.fullmatch(r"[0-9]{1,5}", port):
+        if address.endswith(":") or (port and not re.fullmatch(r"[0-9]{1,5}", port)):
             raise ValueError
         number = int(port or "5555")
         allowed = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
@@ -121,22 +156,24 @@ def local_address(value):
         if not 1 <= number <= 65535 or not any(ip in ipaddress.ip_network(net) for net in allowed):
             raise ValueError
     except ValueError:
-        raise DeviceError("Проверьте локальный IP-адрес и порт приставки, например 192.168.1.24:5555.") from None
+        raise DeviceError("Введите локальный IP-адрес, например 192.168.1.24. Свой порт можно добавить через двоеточие.") from None
     return f"[{ip}]:{number}" if ip.version == 6 else f"{ip}:{number}"
 
 
 class Toolkit:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, portable_assets=None):
         self.root = Path(root).resolve()
+        self.portable_assets = portable_assets
         self.adb = self.root / "tools" / "adb.exe"
         self.assets = self.root / "assets"
         self.lock = threading.Lock()
 
-    def _run(self, *args, timeout=15):
+    def _run(self, *args, timeout=15, input_text=None):
         try:
             proc = subprocess.run(
                 [str(self.adb), *args], capture_output=True, timeout=timeout,
-                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                encoding="utf-8", errors="replace", input=input_text,
+                stdin=subprocess.DEVNULL if input_text is None else None,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except subprocess.TimeoutExpired:
@@ -184,28 +221,48 @@ class Toolkit:
         seen = set(transports)
         for line in services.splitlines():
             fields = line.split()
-            if len(fields) != 3 or fields[1].rstrip(".") not in ("_adb._tcp", "_adb-tls-connect._tcp"):
+            if len(fields) != 3 or fields[1].rstrip(".") not in ("_adb._tcp", "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp"):
                 continue
             try:
                 address = local_address(fields[2])
             except DeviceError:
                 continue
-            if address in seen:
+            service_id = fields[0] + "." + fields[1].rstrip(".")
+            if address in seen or service_id in transports or service_id + "." in transports:
                 continue
             seen.add(address)
             hint = fields[0].removeprefix("adb-")
+            state = "pairing" if fields[1].rstrip(".") == "_adb-tls-pairing._tcp" else "discovered"
             items.append(dict(id=address, model="", serial="", advertisedSerial=hint,
-                              state="discovered", compatible=False, connection="network"))
+                              state=state, compatible=False, connection="network"))
         return items
+
+    def pair(self, address, code):
+        address = local_address(address)
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+            raise DeviceError("Введите шестизначный код с телевизора.")
+        if not any(row["state"] == "pairing" and row["id"] == address for row in self.devices()):
+            raise DeviceError("Время сопряжения истекло. Откройте на ТВ новый код и повторите поиск.")
+        try:
+            reply = self._run("pair", address, input_text=code + "\n", timeout=15)
+        except DeviceError:
+            reply = ""
+        if "successfully paired to " not in reply.lower():
+            raise DeviceError("Сопряжение не удалось. Проверьте код на телевизоре.")
+        return "Сопряжение выполнено. Выберите приставку в обновлённом списке."
 
     def connect(self, address: str):
         address = local_address(address)
-        message = self._run("connect", address, timeout=12)
+        display = address.removesuffix(":5555")
+        try:
+            message = self._run("connect", address, timeout=12).replace(address, display)
+        except DeviceError as exc:
+            raise DeviceError(str(exc).replace(address, display)) from None
         if "authenticate" in message.lower() or "unauthorized" in message.lower():
-            return "Подтвердите доступ этого компьютера на телевизоре и обновите список."
+            return "Подтвердите доступ этого компьютера на телевизоре. Список обновится автоматически."
         if not message.startswith(("already connected to ", "connected to ")):
             raise DeviceError(f"Подключение не удалось. {message[:240]}")
-        return f"ADB подключился к {address}."
+        return f"ADB подключился к {display}."
 
     def _target(self, device, serial, expected_model=None):
         if not all(isinstance(value, str) and 0 < len(value) <= 255 for value in (device, serial)):
@@ -237,7 +294,7 @@ class Toolkit:
             available.append(PROJECTIVY)
         return {"current": current, "removable": removable, "installed": available}
 
-    def _apks(self, item):
+    def _apks(self, item, temporary, emit):
         package = item["package"]
         splits = item.get("splits", [])
         if (not re.fullmatch(PKG, package) or not isinstance(item.get("versionCode"), int)
@@ -254,6 +311,12 @@ class Toolkit:
                     raise DeviceError(f"В каталоге повреждён список частей APK для {item['name']}.")
                 split_names.add(split)
             path = (self.assets / part["file"]).resolve()
+            if self.portable_assets is not None:
+                path = resolve_apk(part, self.portable_assets, temporary, emit)
+                if path in paths:
+                    raise DeviceError(f"В каталоге повторяется файл {path.name}.")
+                paths.append(path)
+                continue
             if not path.is_relative_to(self.assets) or not path.is_file() or path in paths:
                 raise DeviceError(f"Проверьте файл {item['name']} ({path.name}). Распакуйте комплект полностью.")
             digest = hashlib.sha256()
@@ -269,14 +332,18 @@ class Toolkit:
         if not self.lock.acquire(blocking=False):
             raise DeviceError("Настройка уже выполняется.")
         try:
-            return self._apply(plan, emit, on_setup)
+            with tempfile.TemporaryDirectory(prefix="iptv-install-") as tmp:
+                return self._apply(plan, emit, on_setup, Path(tmp))
         finally:
             self.lock.release()
 
-    def _apply(self, plan, emit, on_setup):
+    def _apply(self, plan, emit, on_setup, temporary):
+        plan = scenario_plan(plan)
+        scenario = plan.get("scenario", "initial")
+        with_home = scenario in ("initial", "launcher")
         if not isinstance(plan, dict) or any(type(plan.get(k)) is not bool for k in ("cleanup", "voice", "phone", "animations")):
             raise DeviceError("Проверьте выбранные настройки.")
-        if any(not isinstance(plan.get(k), str) or not plan[k] for k in ("device", "serial", "launcher")):
+        if any(not isinstance(plan.get(k), str) or not plan[k] for k in ("device", "serial")):
             raise DeviceError("Выберите приставку и домашний экран.")
         picks = plan.get("apps")
         if not isinstance(picks, list) or not all(isinstance(p, str) for p in picks) or len(set(picks)) != len(picks):
@@ -285,16 +352,12 @@ class Toolkit:
         apps = {a["package"]: a for a in catalog["apps"]}
         launchers = {a["package"]: a for a in catalog["launchers"]}
         launchers[PROJECTIVY] = {"package": PROJECTIVY, "name": "Projectivy Launcher"}
-        if plan["launcher"] not in launchers or any(p not in apps for p in picks):
+        if (with_home and plan.get("launcher") not in launchers) or any(p not in apps for p in picks):
             raise DeviceError("Выбранного приложения нет в комплекте.")
-        launcher = launchers[plan["launcher"]]
+        launcher = launchers[plan["launcher"]] if with_home else None
         selected = [apps[p] for p in picks]
-        if launcher["package"] != PROJECTIVY:
+        if launcher and launcher["package"] != PROJECTIVY:
             selected.insert(0, launcher)
-        if selected:
-            emit("Проверяем файлы выбранных приложений")
-        paths = {i["package"]: self._apks(i) for i in selected}
-
         model = plan.get("model", "DV9135")
         operator_tools = plan.get("operatorTools", False)
         if not isinstance(model, str) or type(operator_tools) is not bool or (operator_tools and model != "DV8235"):
@@ -319,12 +382,12 @@ class Toolkit:
                 parts.pop()
             return tuple(parts)
 
-        def install(item):
+        def keep_reason(item):
             pkg, name, code = item["package"], item["name"], item["versionCode"]
-            needs_install = versions.get(pkg, -1) < code
-            kept = f"{name} уже установлен"
+            if versions.get(pkg, -1) >= code:
+                return f"{name} уже установлен"
             bundled_version = numeric_version(item.get("version"))
-            if needs_install and pkg in versions and bundled_version:
+            if pkg in versions and bundled_version:
                 dump = shell("dumpsys", "package", pkg)
                 # Only the active Packages section describes the running APK of an updated system app.
                 active = ("\n" + dump).partition("\nPackages:\n")[2]
@@ -332,9 +395,19 @@ class Toolkit:
                 package = ("\n" + active).partition(f"\n  Package [{pkg}]")[2].partition("\n  Package [")[0]
                 reported = re.search(r"^[ \t]+versionName=([^\s]+)[ \t]*$", package, re.M)
                 if reported and numeric_version(reported[1]) > bundled_version:
-                    needs_install = False
-                    kept = f"{name}: сохраняем установленную версию {reported[1]} (в комплекте {item['version']})"
-            if needs_install:
+                    return f"{name}: сохраняем установленную версию {reported[1]} (в комплекте {item['version']})"
+            return ""
+
+        kept = {item["package"]: keep_reason(item) for item in selected}
+        paths = {item["package"]: self._apks(item, temporary, emit) for item in selected if not kept[item["package"]]}
+        if paths and self.portable_assets is not None:
+            current, _, _ = self._target(plan["device"], plan["serial"], model)
+            if current != transport:
+                raise DeviceError("Подключение изменилось во время подготовки APK. Выберите приставку повторно.")
+
+        def install(item):
+            pkg, name, code = item["package"], item["name"], item["versionCode"]
+            if pkg in paths:
                 emit(f"Устанавливаем {name}")
                 command = "install-multiple" if item.get("splits") else "install"
                 result = self._run("-t", transport, command, "-r", "--user", "0", *paths[pkg], timeout=240)
@@ -350,8 +423,11 @@ class Toolkit:
                     missing = required - installed
                     if missing:
                         raise DeviceError(f"Android не подтвердил части {name}: {', '.join(sorted(missing))}.")
+                for path in map(Path, paths[pkg]):
+                    if path.parent == temporary:
+                        path.unlink()
             else:
-                emit(kept)
+                emit(kept[pkg])
             if f"package:{pkg}" in disabled:
                 shell("pm", "enable", "--user", "0", pkg)
                 if f"package:{pkg}" not in shell("pm", "list", "packages", "-e", "--user", "0", pkg).splitlines():
@@ -362,6 +438,19 @@ class Toolkit:
                                "-p", pkg)
                 if not any(COMPONENT.fullmatch(line) and line.startswith(pkg + "/") for line in output.splitlines()):
                     raise DeviceError(f"Android не подтвердил доступный экран {name} для Android TV.")
+
+        if not with_home:
+            if scenario == "lampa" and plan["player"] == "vimu":
+                player_pkg = resolve_player(shell, "vimu", on_setup)
+            for package in picks:
+                install(apps[package])
+            result = {"apps": len(picks)}
+            if scenario == "lampa":
+                if plan["player"] == "just":
+                    player_pkg = resolve_player(shell, "just")
+                result.update(configure_lampa(self._run, transport, shell, player_pkg, emit, on_setup))
+            emit("Проверка завершена")
+            return result
 
         count = 0
         newly_disabled = []

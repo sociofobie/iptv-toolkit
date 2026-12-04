@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -130,6 +131,25 @@ class SetupTests(unittest.TestCase):
         self.plan["previousLauncher"] = package
         self.plan["previousRemovable"] = True
 
+    def test_apps_only_does_not_consult_home_or_apply_a_profile(self):
+        plan = dict(scenario="apps", device=BOX, serial=self.tv.serial, apps=[PLAYER])
+        with patch("device.current_home", side_effect=AssertionError):
+            self.assertEqual(self.tv.apply(plan, lambda _: None), {"apps": 1})
+            self.tv.apply(plan, lambda _: None)
+        self.assertEqual(self.tv.installations, [PLAYER])
+        self.assertEqual((self.tv.role, self.tv.focus), (KION, KION))
+        self.assertFalse(self.tv.removals or self.tv.disabled or self.tv.settings)
+        for invalid in ({"cleanup": True}, {"launcher": LAUNCHER}, {"apps": []}, {"scenario": "unknown"}):
+            with self.subTest(invalid=invalid), self.assertRaises(DeviceError):
+                self.tv.apply({**plan, **invalid}, lambda _: None)
+
+    def test_launcher_only_skips_optimization_and_other_apps(self):
+        plan = dict(scenario="launcher", device=BOX, serial=self.tv.serial, launcher=LAUNCHER)
+        self.tv.apply(plan, lambda _: None)
+        self.assertEqual(self.tv.installations, [LAUNCHER])
+        self.assertEqual(self.tv.disabled, {KION})
+        self.assertFalse(self.tv.settings)
+
     def test_dv8235_profile_follows_live_model_and_selects_only_its_packages(self):
         self.tv.model, self.tv.product = "DV8235", "SDMC_DV8235"
         self.tv.versions[PROJECTIVY] = 76
@@ -246,6 +266,38 @@ class SetupTests(unittest.TestCase):
         self.tv._run = original_run
         self.assertEqual(self.tv.apply(self.plan, lambda _: None)["removedLauncher"], OLD)
 
+    def test_on_demand_download_cleanup_and_skip_installed(self):
+        catalog_file = self.tv.assets / "catalog.json"
+        catalog = json.loads(catalog_file.read_text())
+        app = next(row for row in catalog["apps"] if row["package"] == PLAYER)
+        body = PLAYER.encode()
+        app.update(file="apks/" + PLAYER + ".apk", size=len(body))
+        catalog_file.write_text(json.dumps(catalog))
+        self.tv.portable_assets = self.tv.assets
+        plan = dict(scenario="apps", device=BOX, serial=self.tv.serial, apps=[PLAYER])
+        run = self.tv._run
+        observed = []
+        def capture(*args, **kwargs):
+            if args[2:3] == ("install",):
+                path = Path(args[-1])
+                observed.append(path)
+                self.assertEqual(path.read_bytes(), body)
+                if len(observed) == 1:
+                    raise DeviceError("disconnect")
+            return run(*args, **kwargs)
+        with patch.object(self.tv, "_run", side_effect=capture), patch("apk_store.github", side_effect=[
+                io.BytesIO(b"x" * len(body)), io.BytesIO(body), io.BytesIO(body)]) as fetch:
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                self.tv.apply(plan, lambda _: None)
+            with self.assertRaisesRegex(DeviceError, "disconnect"):
+                self.tv.apply(plan, lambda _: None)
+            self.assertFalse(observed[0].parent.exists())
+            self.assertEqual(self.tv.apply(plan, lambda _: None), {"apps": 1})
+            self.assertFalse(observed[1].parent.exists())
+            self.assertEqual(self.tv.apply(plan, lambda _: None), {"apps": 1})
+            self.assertEqual(fetch.call_count, 3)
+            self.assertTrue(all(call.args[0].endswith("/" + PLAYER + ".apk") for call in fetch.call_args_list))
+
     def test_conflicting_third_party_home_evidence_never_selects_an_app_to_remove(self):
         self.previous()
         original_run = self.tv._run
@@ -276,18 +328,42 @@ class SetupTests(unittest.TestCase):
 
     def test_discovery_only_adds_advertised_lan_devices(self):
         rows = self.tv.devices()
-        self.assertEqual([x["state"] for x in rows], ["device", "unauthorized", "discovered"])
+        self.assertEqual([x["state"] for x in rows], ["device", "unauthorized", "discovered", "pairing"])
         self.assertTrue(rows[0]["compatible"])
         self.assertEqual(rows[2]["advertisedSerial"], "other")
         self.assertFalse(rows[2]["compatible"])
 
+    def test_pair_only_active_advertisement_and_code(self):
+        pair = "192.168.1.12:10000"
+        with patch.object(self.tv, "devices", return_value=[dict(id=pair, state="pairing")]), \
+                patch.object(self.tv, "_run", return_value="Successfully paired to " + pair) as run:
+            for address, code in ((pair, "12x456"), (BOX, "123456")):
+                with self.assertRaises(DeviceError):
+                    self.tv.pair(address, code)
+            run.assert_not_called()
+            self.assertIn("выполнено", self.tv.pair(pair, "012345"))
+            run.assert_called_once_with("pair", pair, input_text="012345\n", timeout=15)
+
     def test_private_endpoint(self):
         self.assertEqual(local_address("192.168.25.4"), "192.168.25.4:5555")
+        self.assertEqual(local_address(" 192.168.25.4:43210 "), "192.168.25.4:43210")
         self.assertEqual(local_address("[fd00::7]:4321"), "[fd00::7]:4321")
         for bad in ["127.0.0.1:8080", "224.0.0.1", "8.8.8.8:5555", "1.1.1.1 & echo x",
-                    "192.168.1.2:65536", "127.1", "untrusted.example", None]:
+                    "192.168.1.2:65536", "192.168.1.2:", "127.1", "untrusted.example", None]:
             with self.subTest(bad=bad), self.assertRaises(DeviceError):
                 local_address(bad)
+
+    def test_manual_connect_displays_only_custom_ports(self):
+        for port in ("5555", "43210"):
+            address = "192.168.25.4:" + port
+            typed = address.removesuffix(":5555")
+            with self.subTest(port=port), patch.object(self.tv, "_run", return_value="connected to " + address) as run:
+                self.assertEqual(self.tv.connect(typed), f"ADB подключился к {typed}.")
+                run.assert_called_once_with("connect", address, timeout=12)
+                run.side_effect = DeviceError("Connection refused: " + address)
+                with self.assertRaises(DeviceError) as failure:
+                    self.tv.connect(typed)
+                self.assertEqual(str(failure.exception), "Connection refused: " + typed)
 
     def test_apply_and_rerun(self):
         first = self.tv.apply(self.plan, lambda _: None)
@@ -304,6 +380,7 @@ class SetupTests(unittest.TestCase):
         self.plan["serial"] = "different"
         with self.assertRaisesRegex(DeviceError, "изменилось"):
             self.tv.apply(self.plan, lambda _: None)
+        self.plan["serial"] = self.tv.serial
         (self.tv.assets / (PLAYER + ".apk")).write_bytes(b"damaged")
         with self.assertRaisesRegex(DeviceError, "сумма"):
             self.tv.apply(self.plan, lambda _: None)
